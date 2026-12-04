@@ -38,8 +38,9 @@ class LauncherApp(tk.Tk):
         self._closing = False
 
         self._build()
-        self._log("This window starts the page and shows the server log. Choose the adapter on the page.")
+        self._log("Starting the page. Choose the adapter on the page.")
         self.after(100, self._drain_log)
+        self.after(200, self._start_server)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _apply_icon(self) -> None:
