@@ -97,6 +97,11 @@ def index() -> FileResponse:
     return FileResponse(_STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    return FileResponse(_STATIC / "favicon.ico", media_type="image/x-icon")
+
+
 @app.get("/api/settings")
 async def get_settings() -> dict[str, object]:
     settings = await asyncio.to_thread(load_settings)

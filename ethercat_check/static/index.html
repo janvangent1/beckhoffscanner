@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EtherCAT check</title>
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body>
   <header>
@@ -48,7 +50,7 @@
       </div>
       <div class="actions">
         <button type="button" id="direct-start" disabled>Start I/O check</button>
-        <label class="check" title="Outputs stay at 0 until this is checked."><input type="checkbox" id="direct-arm" disabled><span>Arm outputs</span></label>
+        <button type="button" id="direct-arm" disabled title="Outputs stay at 0 until this is on.">Arm outputs</button>
         <button type="button" id="direct-stop">Stop</button>
       </div>
     </div>
@@ -97,6 +99,6 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

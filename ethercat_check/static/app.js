@@ -32,13 +32,7 @@ document.getElementById("adapter").addEventListener("change", () => onAdapterCha
 document.getElementById("nic-static").addEventListener("click", () => setNicAddress(false).catch(showError));
 document.getElementById("nic-dhcp").addEventListener("click", () => setNicAddress(true).catch(showError));
 document.getElementById("nic-driver").addEventListener("click", () => installPacketDriver().catch(showError));
-document.getElementById("direct-arm").addEventListener("change", () => {
-  const box = document.getElementById("direct-arm");
-  if (box.dataset.silent === "1") {
-    return;
-  }
-  armDirect();
-});
+document.getElementById("direct-arm").addEventListener("click", () => armDirect().catch(showError));
 
 channelList.addEventListener("focusin", (event) => {
   if (event.target instanceof HTMLInputElement) {
@@ -247,17 +241,12 @@ async function installPacketDriver() {
 }
 
 async function armDirect() {
-  const box = document.getElementById("direct-arm");
-  try {
-    const status = await api("/api/direct/arm", {
-      method: "POST",
-      body: JSON.stringify({ armed: box.checked }),
-    });
-    applyStatus({ ads: state.adsStatus || {}, direct: status });
-  } catch (error) {
-    box.checked = false;
-    showError(error);
-  }
+  const arm = document.getElementById("direct-arm");
+  const status = await api("/api/direct/arm", {
+    method: "POST",
+    body: JSON.stringify({ armed: arm.getAttribute("aria-pressed") !== "true" }),
+  });
+  applyStatus({ ads: state.adsStatus || {}, direct: status });
 }
 
 async function togglePreview() {
@@ -346,17 +335,11 @@ function updateDirectButtons() {
   const direct = state.directStatus || {};
   document.getElementById("direct-start").disabled = direct.phase !== "scanned";
   const arm = document.getElementById("direct-arm");
+  const armed = direct.phase === "running" && Boolean(direct.armed);
   arm.disabled = direct.phase !== "running";
-  setCheckedSilently(arm, direct.phase === "running" && Boolean(direct.armed));
-}
-
-function setCheckedSilently(box, value) {
-  if (box.checked === value) {
-    return;
-  }
-  box.dataset.silent = "1";
-  box.checked = value;
-  delete box.dataset.silent;
+  arm.classList.toggle("armed", armed);
+  arm.setAttribute("aria-pressed", armed ? "true" : "false");
+  arm.textContent = armed ? "Outputs armed" : "Arm outputs";
 }
 
 function updateBanner() {

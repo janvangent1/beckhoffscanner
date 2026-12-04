@@ -6,6 +6,7 @@ or store a password.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import queue
 import signal
@@ -30,6 +31,7 @@ class LauncherApp(tk.Tk):
         self.title("EtherCAT check")
         self.geometry("920x680")
         self.minsize(720, 520)
+        self._apply_icon()
         self._proc: subprocess.Popen[str] | None = None
         self._events: queue.Queue[tuple[str, object]] = queue.Queue()
         self._opened_page = False
@@ -39,6 +41,15 @@ class LauncherApp(tk.Tk):
         self._log("This window starts the page and shows the server log. Choose the adapter on the page.")
         self.after(100, self._drain_log)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _apply_icon(self) -> None:
+        icon = Path(__file__).resolve().parent / "ethercat_check" / "static" / "favicon.png"
+        try:
+            image = tk.PhotoImage(file=str(icon))
+        except tk.TclError:
+            return
+        self.iconphoto(True, image)
+        self._icon_image = image
 
     def _build(self) -> None:
         top = ttk.Frame(self, padding=12)
@@ -241,6 +252,8 @@ def _request_shutdown() -> None:
 
 def main() -> None:
     restart_with_project_python(Path(__file__))
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("EtherCATCheck.Launcher")
     app = LauncherApp()
     app.mainloop()
 
