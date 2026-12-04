@@ -1,0 +1,657 @@
+"use strict";
+
+const state = {
+  mode: "ads",
+  preview: false,
+  selected: null,
+  slaves: [],
+  signature: "",
+  editing: false,
+  nics: [],
+  packetDriver: false,
+};
+
+const errorBox = document.getElementById("error");
+const banner = document.getElementById("banner");
+const slaveBody = document.getElementById("slaves");
+const emptyNote = document.getElementById("empty");
+const channelList = document.getElementById("channel-list");
+const channelNote = document.getElementById("channel-note");
+const channelTitle = document.getElementById("channel-title");
+
+document.getElementById("tab-ads").addEventListener("click", () => setMode("ads"));
+document.getElementById("tab-direct").addEventListener("click", () => setMode("direct"));
+document.getElementById("ads-connect").addEventListener("click", () => connectAds().catch(showError));
+document.getElementById("ads-disconnect").addEventListener("click", () => post("/api/ads/disconnect").then(applyStatus).catch(showError));
+document.getElementById("preview").addEventListener("click", () => togglePreview().catch(showError));
+document.getElementById("adapters-refresh").addEventListener("click", () => loadAdapters().catch(showError));
+document.getElementById("direct-scan").addEventListener("click", () => scanDirect().catch(showError));
+document.getElementById("direct-start").addEventListener("click", () => startDirect().catch(showError));
+document.getElementById("direct-stop").addEventListener("click", () => post("/api/direct/stop").then(applyStatus).catch(showError));
+document.getElementById("adapter").addEventListener("change", () => onAdapterChanged().catch(showError));
+document.getElementById("nic-static").addEventListener("click", () => setNicAddress(false).catch(showError));
+document.getElementById("nic-dhcp").addEventListener("click", () => setNicAddress(true).catch(showError));
+document.getElementById("nic-driver").addEventListener("click", () => installPacketDriver().catch(showError));
+document.getElementById("direct-arm").addEventListener("change", () => {
+  const box = document.getElementById("direct-arm");
+  if (box.dataset.silent === "1") {
+    return;
+  }
+  armDirect();
+});
+
+channelList.addEventListener("focusin", (event) => {
+  if (event.target instanceof HTMLInputElement) {
+    state.editing = true;
+  }
+});
+channelList.addEventListener("focusout", () => {
+  state.editing = false;
+});
+
+loadSettings().catch(showError);
+refreshStatus().catch(showError);
+loadAdapters().catch(() => {});
+setInterval(() => refreshStatus().catch(showError), 1000);
+setInterval(() => refreshSlaves().catch(showError), 1000);
+setInterval(() => refreshChannels().catch(showError), 250);
+
+function setMode(mode) {
+  if (state.preview && mode !== "ads") {
+    state.preview = false;
+    api("/api/preview/stop", { method: "POST" }).catch(() => {});
+    document.getElementById("preview").textContent = "Preview sample";
+  }
+  state.mode = mode;
+  state.selected = null;
+  state.signature = "";
+  document.getElementById("panel-ads").hidden = mode !== "ads";
+  document.getElementById("panel-direct").hidden = mode !== "direct";
+  document.getElementById("tab-ads").classList.toggle("active", mode === "ads");
+  document.getElementById("tab-direct").classList.toggle("active", mode === "direct");
+  document.getElementById("tab-ads").setAttribute("aria-selected", mode === "ads" ? "true" : "false");
+  document.getElementById("tab-direct").setAttribute("aria-selected", mode === "direct" ? "true" : "false");
+  document.getElementById("export-xlsx").href = `/api/export.xlsx?mode=${mode}`;
+  document.getElementById("export-csv").href = `/api/export.csv?mode=${mode}`;
+  clearChannels();
+  if (mode === "direct") {
+    loadAdapters().catch(showError);
+  }
+  refreshSlaves().catch(showError);
+}
+
+async function loadSettings() {
+  const settings = await api("/api/settings");
+  document.getElementById("ip").value = settings.ip || "";
+  document.getElementById("route-net-id").value = settings.route_net_id || "";
+  document.getElementById("master-net-id").value = settings.master_net_id || "";
+  document.getElementById("io-port").value = settings.io_port || "";
+  state.savedAdapter = settings.adapter || "";
+}
+
+async function connectAds() {
+  if (state.preview) {
+    await stopPreview();
+  }
+  clearError();
+  const ioText = document.getElementById("io-port").value.trim();
+  const body = {
+    ip: document.getElementById("ip").value.trim(),
+    route_net_id: document.getElementById("route-net-id").value.trim(),
+    master_net_id: document.getElementById("master-net-id").value.trim(),
+    io_port: ioText === "" ? null : Number(ioText),
+  };
+  if (body.io_port !== null && !Number.isInteger(body.io_port)) {
+    showError(new Error("The I/O ADS port must be a whole number."));
+    return;
+  }
+  const status = await api("/api/ads/connect", { method: "POST", body: JSON.stringify(body) });
+  applyStatus({ ads: status, direct: state.directStatus || {} });
+  await refreshSlaves();
+}
+
+async function loadAdapters() {
+  const settings = await api("/api/settings");
+  const saved = settings.adapter || "";
+  const payload = await api("/api/nics");
+  state.nics = payload.adapters || [];
+  state.packetDriver = Boolean(payload.packet_driver);
+  showPacketDriverButton();
+  const note = document.getElementById("nic-note");
+  if (payload.warning && !note.textContent) {
+    note.textContent = payload.warning;
+  }
+  const select = document.getElementById("adapter");
+  const previous = select.value;
+  select.replaceChildren();
+  state.nics.forEach((adapter, index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = adapter.label;
+    select.appendChild(option);
+  });
+  let pick = "";
+  state.nics.forEach((adapter, index) => {
+    if (saved && adapter.npf_name === saved) {
+      pick = String(index);
+    }
+  });
+  if (!pick && previous && state.nics[Number(previous)]) {
+    pick = previous;
+  }
+  state.savedAdapter = saved;
+  if (pick) {
+    select.value = pick;
+  }
+  if (select.options.length === 0) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No adapters found";
+    select.appendChild(option);
+  }
+  fillNicAddress();
+}
+
+function showPacketDriverButton() {
+  const button = document.getElementById("nic-driver");
+  const missing = !state.packetDriver;
+  button.hidden = !missing;
+  button.classList.toggle("needed", missing);
+}
+
+function selectedNic() {
+  const raw = document.getElementById("adapter").value;
+  if (raw === "") {
+    return null;
+  }
+  return state.nics[Number(raw)] || null;
+}
+
+function fillNicAddress() {
+  const nic = selectedNic();
+  document.getElementById("nic-ip").value = nic && nic.ipv4 ? nic.ipv4 : "";
+}
+
+async function onAdapterChanged() {
+  fillNicAddress();
+  const nic = selectedNic();
+  if (!nic || !nic.npf_name) {
+    return;
+  }
+  state.savedAdapter = nic.npf_name;
+  await api("/api/settings/adapter", {
+    method: "POST",
+    body: JSON.stringify({ adapter: nic.npf_name }),
+  });
+}
+
+async function scanDirect() {
+  clearError();
+  const nic = selectedNic();
+  if (!nic || !nic.npf_name) {
+    throw new Error("Choose the wired adapter that is plugged into the coupler.");
+  }
+  const status = await api("/api/direct/scan", {
+    method: "POST",
+    body: JSON.stringify({ adapter: nic.npf_name }),
+  });
+  applyStatus({ ads: state.adsStatus || {}, direct: status });
+  await refreshSlaves();
+}
+
+async function startDirect() {
+  clearError();
+  const status = await api("/api/direct/start", { method: "POST" });
+  applyStatus({ ads: state.adsStatus || {}, direct: status });
+  await refreshSlaves();
+}
+
+async function setNicAddress(dhcp) {
+  clearError();
+  const nic = selectedNic();
+  if (!nic || !nic.windows_name) {
+    throw new Error("Select an adapter whose Windows name is known.");
+  }
+  const ip = document.getElementById("nic-ip").value.trim();
+  const mask = document.getElementById("nic-mask").value.trim();
+  const gateway = document.getElementById("nic-gateway").value.trim();
+  const office = /wi-?fi|wireless|vpn/i.test(`${nic.windows_name} ${nic.description}`);
+  if (dhcp) {
+    if (!window.confirm(`Set ${nic.windows_name} back to automatic (DHCP)?`)) {
+      return;
+    }
+  } else if (!window.confirm(
+    `Set ${nic.windows_name} to ${ip}?`
+    + (office ? " If this is the office network or Wi-Fi, that connection drops until you choose Use automatic (DHCP)." : "")
+  )) {
+    return;
+  }
+  const note = document.getElementById("nic-note");
+  note.textContent = "Trying this change with the current account. Windows asks for an administrator only if that account cannot change the adapter.";
+  const result = await api("/api/nics/address", {
+    method: "POST",
+    body: JSON.stringify({ name: nic.windows_name, dhcp, ip, mask, gateway }),
+  });
+  note.textContent = result.message || "The adapter address was updated.";
+  await loadAdapters();
+}
+
+async function installPacketDriver() {
+  clearError();
+  const note = document.getElementById("nic-note");
+  note.textContent = "Downloading the Npcap installer from npcap.com. Leave WinPcap-compatible mode selected. Windows asks for an administrator if this account cannot install a driver.";
+  const result = await api("/api/nics/driver", { method: "POST" });
+  note.textContent = result.message || "The packet driver is installed.";
+  state.packetDriver = true;
+  await loadAdapters();
+}
+
+async function armDirect() {
+  const box = document.getElementById("direct-arm");
+  try {
+    const status = await api("/api/direct/arm", {
+      method: "POST",
+      body: JSON.stringify({ armed: box.checked }),
+    });
+    applyStatus({ ads: state.adsStatus || {}, direct: status });
+  } catch (error) {
+    box.checked = false;
+    showError(error);
+  }
+}
+
+async function togglePreview() {
+  if (state.preview) {
+    await stopPreview();
+  } else {
+    await api("/api/preview/start", { method: "POST" });
+    state.preview = true;
+    state.mode = "ads";
+    state.selected = null;
+    state.signature = "";
+    document.getElementById("panel-ads").hidden = false;
+    document.getElementById("panel-direct").hidden = true;
+    document.getElementById("tab-ads").classList.add("active");
+    document.getElementById("tab-direct").classList.remove("active");
+    document.getElementById("preview").textContent = "Hide sample";
+  }
+  await refreshStatus();
+  await refreshSlaves();
+}
+
+async function stopPreview() {
+  state.preview = false;
+  state.selected = null;
+  state.signature = "";
+  document.getElementById("preview").textContent = "Preview sample";
+  await api("/api/preview/stop", { method: "POST" });
+}
+
+async function refreshStatus() {
+  const status = await api("/api/status");
+  if (state.preview) {
+    status.ads = await api("/api/preview/status");
+  }
+  applyStatus(status);
+}
+
+function applyStatus(status) {
+  state.adsStatus = status.ads || state.adsStatus;
+  state.directStatus = status.direct || state.directStatus;
+  const ads = state.adsStatus || {};
+  const direct = state.directStatus || {};
+  const freeRun = ads.free_run === true ? "yes" : ads.free_run === false ? "no" : "unknown";
+  const adsParts = [];
+  if (ads.preview) {
+    adsParts.push("Sample preview. No hardware is connected.");
+    adsParts.push(`${ads.slave_count || 0} example terminals`);
+  } else if (ads.connected) {
+    adsParts.push(`Connected, TwinCAT ${ads.twincat_state || "unknown"}`);
+    adsParts.push(`Free Run ${freeRun}`);
+    adsParts.push(`${ads.slave_count || 0} slaves`);
+  } else {
+    adsParts.push("Not connected");
+  }
+  if (ads.values_note) {
+    adsParts.push(ads.values_note);
+  }
+  if (ads.write_block_reason && ads.connected) {
+    adsParts.push(ads.write_block_reason);
+  }
+  if (ads.error) {
+    adsParts.push(ads.error);
+  }
+  document.getElementById("ads-status").textContent = adsParts.join(" · ");
+
+  const directParts = [];
+  if (direct.library_error) {
+    directParts.push(direct.library_error);
+  }
+  directParts.push(direct.phase === "running" ? "I/O check running" : direct.phase === "scanned" ? "Scanned, not in OP yet" : "Idle");
+  if (direct.slave_count) {
+    directParts.push(`${direct.slave_count} slaves`);
+  }
+  if (direct.wkc_note) {
+    directParts.push(direct.wkc_note);
+  }
+  if (direct.error) {
+    directParts.push(direct.error);
+  }
+  document.getElementById("direct-status").textContent = directParts.join(" · ");
+  updateDirectButtons();
+  updateBanner();
+}
+
+function updateDirectButtons() {
+  const direct = state.directStatus || {};
+  document.getElementById("direct-start").disabled = direct.phase !== "scanned";
+  const arm = document.getElementById("direct-arm");
+  arm.disabled = direct.phase !== "running";
+  setCheckedSilently(arm, direct.phase === "running" && Boolean(direct.armed));
+}
+
+function setCheckedSilently(box, value) {
+  if (box.checked === value) {
+    return;
+  }
+  box.dataset.silent = "1";
+  box.checked = value;
+  delete box.dataset.silent;
+}
+
+function updateBanner() {
+  const ads = state.adsStatus || {};
+  const direct = state.directStatus || {};
+  let text = "";
+  banner.classList.toggle("sample", state.preview);
+  if (state.preview) {
+    text = "Sample data only. A 0/1 button or the slider changes this preview, not a machine.";
+  } else if (state.mode === "direct" && direct.armed) {
+    text = "Outputs are armed. Changes on this page energize the terminals.";
+  } else if (state.mode === "direct" && direct.phase === "running") {
+    text = "I/O check is running. Outputs are held at 0 until Arm outputs is on.";
+  } else if (state.mode === "ads" && ads.writes_open) {
+    text = "Free Run is active. Output writes are enabled.";
+  }
+  banner.hidden = text === "";
+  banner.textContent = text;
+}
+
+async function refreshSlaves() {
+  if (state.preview) {
+    const payload = await api("/api/preview/slaves");
+    state.slaves = payload.slaves || [];
+    if (!state.slaves.some((slave) => slave.position === state.selected)) {
+      state.selected = null;
+      clearChannels();
+    }
+    renderSlaves();
+    return;
+  }
+  const active = state.mode === "ads"
+    ? state.adsStatus && state.adsStatus.connected
+    : state.directStatus && state.directStatus.phase !== "idle";
+  if (!active) {
+    state.slaves = [];
+    state.selected = null;
+    renderSlaves();
+    clearChannels();
+    return;
+  }
+  const payload = await api(state.mode === "ads" ? "/api/ads/slaves" : "/api/direct/slaves");
+  state.slaves = payload.slaves || [];
+  if (!state.slaves.some((slave) => slave.position === state.selected)) {
+    state.selected = null;
+    clearChannels();
+  }
+  renderSlaves();
+}
+
+function renderSlaves() {
+  slaveBody.replaceChildren();
+  emptyNote.hidden = state.slaves.length > 0;
+  for (const slave of state.slaves) {
+    const row = document.createElement("tr");
+    if (slave.row_class) {
+      row.classList.add(slave.row_class);
+    }
+    if (slave.position === state.selected) {
+      row.classList.add("selected");
+    }
+    row.addEventListener("click", () => {
+      state.selected = slave.position;
+      state.signature = "";
+      renderSlaves();
+      refreshChannels().catch(showError);
+    });
+    appendCell(row, slave.position);
+    appendCell(row, slave.address);
+    appendCell(row, slave.name);
+    appendCell(row, slave.type);
+    appendCell(row, slave.serial);
+    const stateCell = document.createElement("td");
+    stateCell.textContent = slave.state;
+    if (slave.state === "OP") {
+      stateCell.classList.add("state-op");
+    }
+    row.appendChild(stateCell);
+    appendCell(row, slave.link);
+    slaveBody.appendChild(row);
+  }
+}
+
+function appendCell(row, value) {
+  const cell = document.createElement("td");
+  cell.textContent = value === undefined || value === null ? "" : String(value);
+  row.appendChild(cell);
+}
+
+async function refreshChannels() {
+  if (state.selected === null || state.editing) {
+    return;
+  }
+  const payload = await api(
+    state.preview
+      ? `/api/preview/slaves/${state.selected}`
+      : state.mode === "ads"
+        ? `/api/ads/slaves/${state.selected}`
+        : `/api/direct/slaves/${state.selected}`
+  );
+  renderChannels(payload);
+}
+
+function renderChannels(payload) {
+  channelTitle.textContent = payload.name ? `${payload.name}` : "Channels";
+  channelNote.hidden = false;
+  const bits = [];
+  if (payload.type_name) {
+    bits.push(payload.type_name);
+  }
+  if (payload.note) {
+    bits.push(payload.note);
+  }
+  if (payload.write_block_reason && !(payload.channels || []).some((channel) => channel.enabled)) {
+    bits.push(payload.write_block_reason);
+  }
+  channelNote.textContent = bits.join(" · ") || "No process data.";
+  const signature = (payload.channels || []).map((channel) => `${channel.key}:${channel.kind}`).join("|")
+    + (payload.raw || []).map((chunk) => chunk.direction + chunk.hex).join("|");
+  if (signature === state.signature) {
+    updateChannelValues(payload.channels || []);
+    return;
+  }
+  state.signature = signature;
+  channelList.replaceChildren();
+  for (const channel of payload.channels || []) {
+    channelList.appendChild(renderChannel(channel));
+  }
+  for (const chunk of payload.raw || []) {
+    const block = document.createElement("div");
+    block.className = "channel";
+    const label = document.createElement("div");
+    label.textContent = `${chunk.direction} raw`;
+    const value = document.createElement("div");
+    value.className = "raw";
+    value.textContent = chunk.hex;
+    block.append(label, value);
+    channelList.appendChild(block);
+  }
+}
+
+function renderChannel(channel) {
+  const block = document.createElement("div");
+  block.className = "channel";
+  block.dataset.key = channel.key;
+  const label = document.createElement("div");
+  const name = document.createElement("div");
+  name.textContent = channel.name;
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = `${channel.direction} · ${channel.symtype || channel.kind}`;
+  label.append(name, meta);
+
+  let control;
+  if (channel.kind === "bool" && channel.direction === "input") {
+    control = document.createElement("span");
+    control.className = "lamp";
+    control.classList.toggle("on", Boolean(channel.value));
+  } else if (channel.kind === "bool" && channel.direction === "output") {
+    control = document.createElement("button");
+    control.type = "button";
+    control.className = "out-button";
+    control.textContent = channel.value ? "1" : "0";
+    control.classList.toggle("on", Boolean(channel.value));
+    control.disabled = !channel.enabled;
+    control.addEventListener("click", () => writeChannel(channel.key, control.textContent !== "1"));
+  } else if (channel.kind === "int16" && channel.direction === "output") {
+    control = document.createElement("div");
+    control.className = "analog";
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = "-32768";
+    slider.max = "32767";
+    slider.step = "1";
+    slider.value = analogCount(channel.value);
+    slider.disabled = !channel.enabled;
+    slider.title = "Release the slider to send this count";
+    const count = document.createElement("span");
+    count.className = "count";
+    count.textContent = analogCount(channel.value);
+    slider.addEventListener("input", () => {
+      count.textContent = slider.value;
+    });
+    slider.addEventListener("change", () => {
+      writeChannel(channel.key, Number(slider.value));
+    });
+    control.append(slider, count);
+  } else {
+    control = document.createElement("div");
+    control.textContent = channel.value === null || channel.value === undefined ? "—" : String(channel.value);
+  }
+  control.dataset.role = "value";
+  block.append(label, control);
+  return block;
+}
+
+function updateChannelValues(channels) {
+  for (const channel of channels) {
+    const block = channelList.querySelector(`[data-key="${cssEscape(channel.key)}"]`);
+    if (!block) {
+      state.signature = "";
+      return;
+    }
+    const control = block.querySelector("[data-role=value]");
+    if (!control) {
+      continue;
+    }
+    if (channel.kind === "bool" && channel.direction === "input") {
+      control.classList.toggle("on", Boolean(channel.value));
+    } else if (channel.kind === "bool" && channel.direction === "output") {
+      control.textContent = channel.value ? "1" : "0";
+      control.classList.toggle("on", Boolean(channel.value));
+      control.disabled = !channel.enabled;
+    } else if (channel.kind === "int16" && channel.direction === "output") {
+      const slider = control.querySelector("input");
+      const count = control.querySelector(".count");
+      if (!slider) {
+        continue;
+      }
+      slider.disabled = !channel.enabled;
+      if (document.activeElement !== slider) {
+        const shown = analogCount(channel.value);
+        slider.value = shown;
+        if (count) {
+          count.textContent = shown;
+        }
+      }
+    } else {
+      control.textContent = channel.value === null || channel.value === undefined ? "—" : String(channel.value);
+    }
+  }
+}
+
+function analogCount(value) {
+  const number = Number(value);
+  if (!Number.isInteger(number)) {
+    return "0";
+  }
+  return String(Math.max(-32768, Math.min(32767, number)));
+}
+
+async function writeChannel(key, value) {
+  clearError();
+  const path = state.preview
+    ? `/api/preview/write/${state.selected}`
+    : state.mode === "ads"
+      ? `/api/ads/write/${state.selected}`
+      : `/api/direct/write/${state.selected}`;
+  try {
+    await api(path, { method: "POST", body: JSON.stringify({ key, value }) });
+    state.signature = "";
+    await refreshChannels();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function clearChannels() {
+  state.signature = "";
+  channelTitle.textContent = "Channels";
+  channelNote.hidden = false;
+  channelNote.textContent = "Select a slave.";
+  channelList.replaceChildren();
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    ...options,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || data.detail || response.statusText);
+  }
+  return data;
+}
+
+function post(path) {
+  clearError();
+  return api(path, { method: "POST", body: "{}" });
+}
+
+function showError(error) {
+  errorBox.hidden = false;
+  errorBox.textContent = error instanceof Error ? error.message : String(error);
+}
+
+function clearError() {
+  errorBox.hidden = true;
+  errorBox.textContent = "";
+}
+
+function cssEscape(value) {
+  if (window.CSS && CSS.escape) {
+    return CSS.escape(value);
+  }
+  return String(value).replace(/"/g, '\\"');
+}

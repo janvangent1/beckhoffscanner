@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EtherCAT check</title>
+  <link rel="stylesheet" href="/static/style.css?v=5">
+</head>
+<body>
+  <header>
+    <h1>EtherCAT check</h1>
+    <p>Scan a Beckhoff bus and check terminal I/O from this PC.</p>
+  </header>
+
+  <p id="banner" class="banner" hidden></p>
+  <p id="error" class="error" role="alert" hidden></p>
+
+  <div class="tabs" role="tablist">
+    <button type="button" id="tab-ads" class="tab active" role="tab" aria-selected="true">Live (ADS)</button>
+    <button type="button" id="tab-direct" class="tab" role="tab" aria-selected="false">Direct (this PC)</button>
+  </div>
+
+  <section id="panel-ads" class="panel">
+    <p class="help">The laptop stays on the plant network. The TwinCAT route to the CX must already exist on this PC. Output writes stay off unless TwinCAT is in Config and Free Run is already on. This page does not change that mode.</p>
+    <div class="fields">
+      <label>CX IP <input id="ip" autocomplete="off" spellcheck="false"></label>
+      <label>Route AMS Net ID <input id="route-net-id" autocomplete="off" spellcheck="false" placeholder="six numbers, from the route"></label>
+      <label>EtherCAT master AMS Net ID <input id="master-net-id" autocomplete="off" spellcheck="false" placeholder="from the EtherCAT tab, if different"></label>
+      <label>I/O ADS port <input id="io-port" inputmode="numeric" autocomplete="off" placeholder="ADS tab, optional"></label>
+      <div class="actions">
+        <button type="button" id="ads-connect">Connect</button>
+        <button type="button" id="ads-disconnect">Disconnect</button>
+        <button type="button" id="preview">Preview sample</button>
+      </div>
+    </div>
+    <p id="ads-status" class="status"></p>
+  </section>
+
+  <section id="panel-direct" class="panel" hidden>
+    <p class="help">Unplug the CX and plug this PC into the coupler, then choose that wired adapter. Scan only lists the slaves. Start I/O check makes this PC the master. Outputs stay at 0 until Arm outputs is on. Stop forces them back to 0 and releases the adapter.</p>
+    <div class="fields">
+      <label class="grow">Adapter
+        <select id="adapter"></select>
+      </label>
+      <div class="actions">
+        <button type="button" id="adapters-refresh">Refresh adapters</button>
+        <button type="button" id="direct-scan">Scan</button>
+      </div>
+      <div class="actions">
+        <button type="button" id="direct-start" disabled>Start I/O check</button>
+        <label class="check"><input type="checkbox" id="direct-arm" disabled> Arm outputs</label>
+        <button type="button" id="direct-stop">Stop</button>
+      </div>
+    </div>
+    <p class="help">The address applies only to the adapter selected above. A direct scan does not need an IP address. Set one when this PC must reach a CX on a fixed machine subnet. Use automatic (DHCP) to put an office adapter back. If the packet driver is missing, Install packet driver appears in yellow. Live ADS does not need it.</p>
+    <div class="fields">
+      <label>IP address <input id="nic-ip" autocomplete="off" spellcheck="false"></label>
+      <label>Subnet mask <input id="nic-mask" autocomplete="off" spellcheck="false" value="255.255.255.0"></label>
+      <label>Gateway (optional) <input id="nic-gateway" autocomplete="off" spellcheck="false"></label>
+      <div class="actions">
+        <button type="button" id="nic-static">Set this address</button>
+        <button type="button" id="nic-dhcp">Use automatic (DHCP)</button>
+        <button type="button" id="nic-driver" hidden>Install packet driver…</button>
+      </div>
+    </div>
+    <p id="nic-note" class="status"></p>
+    <p id="direct-status" class="status"></p>
+  </section>
+
+  <div class="workspace">
+    <section class="table-wrap">
+      <div class="toolbar">
+        <h2 id="table-title">Slaves</h2>
+        <a id="export-xlsx" href="/api/export.xlsx?mode=ads">Excel</a>
+        <a id="export-csv" href="/api/export.csv?mode=ads">CSV</a>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Pos</th>
+            <th>Address</th>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Serial</th>
+            <th>State</th>
+            <th>Link</th>
+          </tr>
+        </thead>
+        <tbody id="slaves"></tbody>
+      </table>
+      <p id="empty" class="muted">No slaves yet.</p>
+    </section>
+    <aside class="channels">
+      <h2 id="channel-title">Channels</h2>
+      <p id="channel-note" class="muted">Select a slave.</p>
+      <div id="channel-list"></div>
+    </aside>
+  </div>
+
+  <script src="/static/app.js?v=7"></script>
+</body>
+</html>
