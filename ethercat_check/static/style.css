@@ -90,11 +90,13 @@ label {
 
 label.grow { flex: 1 1 280px; }
 label.check {
+  flex: 0 0 auto;
   flex-direction: row;
   align-items: center;
   gap: 8px;
   color: var(--ink);
-  padding-bottom: 6px;
+  padding-bottom: 0;
+  white-space: nowrap;
 }
 
 input, select, button {
@@ -108,6 +110,14 @@ input, select {
   border: 1px solid #b7c3d0;
   border-radius: 4px;
   background: #fff;
+}
+
+input[type="checkbox"] {
+  min-width: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  flex: 0 0 auto;
 }
 
 label.grow select { width: 100%; }
@@ -252,6 +262,6 @@ tbody tr.bad td { background: var(--bad); }
 
 @media (max-width: 960px) {
   .workspace { grid-template-columns: 1fr; }
-  input, select { min-width: 0; width: 100%; }
-  label { flex: 1 1 100%; }
+  input:not([type="checkbox"]), select { min-width: 0; width: 100%; }
+  label:not(.check) { flex: 1 1 100%; }
 }
