@@ -1,7 +1,7 @@
 "use strict";
 
 const state = {
-  mode: "ads",
+  mode: "direct",
   preview: false,
   selected: null,
   slaves: [],
@@ -9,6 +9,8 @@ const state = {
   editing: false,
   nics: [],
   packetDriver: false,
+  plot: false,
+  traces: {},
 };
 
 const errorBox = document.getElementById("error");
@@ -33,6 +35,7 @@ document.getElementById("nic-static").addEventListener("click", () => setNicAddr
 document.getElementById("nic-dhcp").addEventListener("click", () => setNicAddress(true).catch(showError));
 document.getElementById("nic-driver").addEventListener("click", () => installPacketDriver().catch(showError));
 document.getElementById("direct-arm").addEventListener("click", () => armDirect().catch(showError));
+document.getElementById("live-plot").addEventListener("click", () => toggleLivePlot());
 
 channelList.addEventListener("focusin", (event) => {
   if (event.target instanceof HTMLInputElement) {
@@ -404,6 +407,7 @@ function renderSlaves() {
     row.addEventListener("click", () => {
       state.selected = slave.position;
       state.signature = "";
+      state.traces = {};
       renderSlaves();
       refreshChannels().catch(showError);
     });
@@ -461,12 +465,16 @@ function renderChannels(payload) {
     + (payload.raw || []).map((chunk) => chunk.direction + chunk.hex).join("|");
   if (signature === state.signature) {
     updateChannelValues(payload.channels || []);
+    for (const channel of payload.channels || []) {
+      recordTrace(channel);
+    }
     return;
   }
   state.signature = signature;
   channelList.replaceChildren();
   for (const channel of payload.channels || []) {
     channelList.appendChild(renderChannel(channel));
+    recordTrace(channel);
   }
   for (const chunk of payload.raw || []) {
     const block = document.createElement("div");
@@ -533,6 +541,11 @@ function renderChannel(channel) {
   }
   control.dataset.role = "value";
   block.append(label, control);
+  if (state.plot && traceKind(channel)) {
+    const canvas = document.createElement("canvas");
+    canvas.className = "trace";
+    block.appendChild(canvas);
+  }
   return block;
 }
 
@@ -573,6 +586,109 @@ function updateChannelValues(channels) {
   }
 }
 
+function toggleLivePlot() {
+  state.plot = !state.plot;
+  state.traces = {};
+  const button = document.getElementById("live-plot");
+  button.classList.toggle("armed", state.plot);
+  button.textContent = state.plot ? "Live plot on" : "Live plot";
+  state.signature = "";
+  if (state.selected !== null) {
+    refreshChannels().catch(showError);
+  }
+}
+
+function traceKind(channel) {
+  if (channel.kind === "bool" || channel.kind === "int16") {
+    return channel.kind;
+  }
+  return "";
+}
+
+function recordTrace(channel) {
+  const kind = traceKind(channel);
+  if (!state.plot || !kind || channel.value === null || channel.value === undefined) {
+    return;
+  }
+  const value = kind === "bool" ? (channel.value ? 1 : 0) : Number(channel.value);
+  if (!Number.isFinite(value)) {
+    return;
+  }
+  const now = Date.now();
+  const series = state.traces[channel.key] || [];
+  state.traces[channel.key] = series;
+  series.push({ t: now, v: value });
+  const cutoff = now - 60000;
+  while (series.length > 1 && series[0].t < cutoff) {
+    series.shift();
+  }
+  drawTrace(channel.key, kind, series);
+}
+
+function drawTrace(key, kind, series) {
+  const canvas = channelList.querySelector(`[data-key="${cssEscape(key)}"] canvas.trace`);
+  if (!canvas || series.length === 0) {
+    return;
+  }
+  const width = Math.max(canvas.clientWidth, 120);
+  const height = 52;
+  const ratio = window.devicePixelRatio || 1;
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = "#f4f7fa";
+  ctx.fillRect(0, 0, width, height);
+  const now = Date.now();
+  const elapsed = Math.max(now - series[0].t, 1);
+  const span = Math.min(60000, elapsed);
+  const start = now - span;
+  const dataLow = kind === "bool" ? 0 : Math.min(...series.map((point) => point.v));
+  const dataHigh = kind === "bool" ? 1 : Math.max(...series.map((point) => point.v));
+  let low = dataLow;
+  let high = dataHigh;
+  if (low === high) {
+    low -= 1;
+    high += 1;
+  }
+  const yFor = (value) => 8 + (1 - (value - low) / (high - low)) * (height - 16);
+  ctx.strokeStyle = "#d5dde6";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, yFor(kind === "bool" ? 0 : low));
+  ctx.lineTo(width, yFor(kind === "bool" ? 0 : low));
+  ctx.stroke();
+  ctx.strokeStyle = kind === "bool" ? "#1b7f4a" : "#0b5cab";
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  series.forEach((point, index) => {
+    const x = ((point.t - start) / span) * (width - 8) + 4;
+    const y = yFor(point.v);
+    if (index === 0) {
+      ctx.moveTo(x, y);
+      return;
+    }
+    if (kind === "bool") {
+      ctx.lineTo(x, yFor(series[index - 1].v));
+    }
+    ctx.lineTo(x, y);
+  });
+  const last = series[series.length - 1];
+  ctx.lineTo(width - 4, yFor(last.v));
+  ctx.stroke();
+  if (kind === "int16") {
+    ctx.fillStyle = "#5c6b7a";
+    ctx.font = "11px Segoe UI, sans-serif";
+    ctx.textBaseline = "top";
+    ctx.fillText(`${Math.round(dataHigh)} / ${Math.round(dataLow)}`, 4, 2);
+  }
+}
+
 function analogCount(value) {
   const number = Number(value);
   if (!Number.isInteger(number)) {
@@ -599,6 +715,7 @@ async function writeChannel(key, value) {
 
 function clearChannels() {
   state.signature = "";
+  state.traces = {};
   channelTitle.textContent = "Channels";
   channelNote.hidden = false;
   channelNote.textContent = "Select a slave.";

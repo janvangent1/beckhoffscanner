@@ -6,7 +6,7 @@
   <title>EtherCAT check</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="/static/favicon.png">
-  <link rel="stylesheet" href="/static/style.css?v=7">
+  <link rel="stylesheet" href="/static/style.css?v=8">
 </head>
 <body>
   <header>
@@ -18,11 +18,11 @@
   <p id="error" class="error" role="alert" hidden></p>
 
   <div class="tabs" role="tablist">
-    <button type="button" id="tab-ads" class="tab active" role="tab" aria-selected="true">Live (ADS)</button>
-    <button type="button" id="tab-direct" class="tab" role="tab" aria-selected="false">Direct (this PC)</button>
+    <button type="button" id="tab-direct" class="tab active" role="tab" aria-selected="true">Direct (this PC)</button>
+    <button type="button" id="tab-ads" class="tab" role="tab" aria-selected="false">Live (ADS)</button>
   </div>
 
-  <section id="panel-ads" class="panel">
+  <section id="panel-ads" class="panel" hidden>
     <p class="help">The laptop stays on the plant network. The TwinCAT route to the CX must already exist on this PC. Output writes stay off unless TwinCAT is in Config and Free Run is already on. This page does not change that mode.</p>
     <div class="fields">
       <label>CX IP <input id="ip" autocomplete="off" spellcheck="false"></label>
@@ -38,7 +38,7 @@
     <p id="ads-status" class="status"></p>
   </section>
 
-  <section id="panel-direct" class="panel" hidden>
+  <section id="panel-direct" class="panel">
     <p class="help">Unplug the CX and plug this PC into the coupler, then choose that wired adapter. Scan only lists the slaves. Start I/O check makes this PC the master. Outputs stay at 0 until Arm outputs is on. Stop forces them back to 0 and releases the adapter.</p>
     <div class="fields">
       <label class="grow">Adapter
@@ -73,8 +73,8 @@
     <section class="table-wrap">
       <div class="toolbar">
         <h2 id="table-title">Slaves</h2>
-        <a id="export-xlsx" href="/api/export.xlsx?mode=ads">Excel</a>
-        <a id="export-csv" href="/api/export.csv?mode=ads">CSV</a>
+        <a id="export-xlsx" href="/api/export.xlsx?mode=direct">Excel</a>
+        <a id="export-csv" href="/api/export.csv?mode=direct">CSV</a>
       </div>
       <table>
         <thead>
@@ -93,12 +93,15 @@
       <p id="empty" class="muted">No slaves yet.</p>
     </section>
     <aside class="channels">
-      <h2 id="channel-title">Channels</h2>
+      <div class="toolbar">
+        <h2 id="channel-title">Channels</h2>
+        <button type="button" id="live-plot" title="Last 60 seconds. Digital traces are 0 or 1. Analog traces are raw counts.">Live plot</button>
+      </div>
       <p id="channel-note" class="muted">Select a slave.</p>
       <div id="channel-list"></div>
     </aside>
   </div>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

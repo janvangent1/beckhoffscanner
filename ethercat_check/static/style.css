@@ -161,7 +161,7 @@ button.armed {
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(280px, 0.8fr);
+  grid-template-columns: minmax(0, 1.4fr) minmax(320px, 0.9fr);
   gap: 20px;
   align-items: start;
 }
@@ -210,6 +210,15 @@ tbody tr.bad td { background: var(--bad); }
 }
 
 .channel .meta { color: var(--muted); font-size: 12px; }
+
+.trace {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 52px;
+  display: block;
+  border-radius: 4px;
+  background: var(--panel);
+}
 
 .lamp {
   width: 18px;
