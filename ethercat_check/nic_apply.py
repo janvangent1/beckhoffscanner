@@ -6,6 +6,8 @@ only when that attempt is refused. The password is never read here.
 
 from __future__ import annotations
 
+import sys
+
 from ethercat_check.elevate import command_line, open_program, run_elevated, wait_handle
 from ethercat_check.nic_address import (
     NicAddressError,
@@ -32,7 +34,10 @@ def apply_address(*, name: str, dhcp: bool, ip: str = "", mask: str = "", gatewa
     except NicAddressError as exc:
         if not needs_elevation(str(exc)):
             raise
-    args = ["-m", "ethercat_check.set_nic_address", "--name", name]
+    if getattr(sys, "frozen", False):
+        args = ["--set-nic", "--name", name]
+    else:
+        args = ["-m", "ethercat_check.set_nic_address", "--name", name]
     if dhcp:
         args.append("--dhcp")
     else:

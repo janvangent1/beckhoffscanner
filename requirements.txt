@@ -4,3 +4,4 @@ pyads>=3.4
 pysoem>=1.1
 pandas>=2.2
 openpyxl>=3.1
+pyinstaller>=6.11

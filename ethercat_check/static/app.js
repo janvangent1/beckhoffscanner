@@ -11,6 +11,10 @@ const state = {
   packetDriver: false,
   plot: false,
   traces: {},
+  recording: false,
+  log: [],
+  checks: loadChecks(),
+  watched: null,
 };
 
 const errorBox = document.getElementById("error");
@@ -23,6 +27,7 @@ const channelTitle = document.getElementById("channel-title");
 
 document.getElementById("tab-ads").addEventListener("click", () => setMode("ads"));
 document.getElementById("tab-direct").addEventListener("click", () => setMode("direct"));
+document.getElementById("tab-map").addEventListener("click", () => showMap());
 document.getElementById("ads-connect").addEventListener("click", () => connectAds().catch(showError));
 document.getElementById("ads-disconnect").addEventListener("click", () => post("/api/ads/disconnect").then(applyStatus).catch(showError));
 document.getElementById("preview").addEventListener("click", () => togglePreview().catch(showError));
@@ -36,9 +41,12 @@ document.getElementById("nic-dhcp").addEventListener("click", () => setNicAddres
 document.getElementById("nic-driver").addEventListener("click", () => installPacketDriver().catch(showError));
 document.getElementById("direct-arm").addEventListener("click", () => armDirect().catch(showError));
 document.getElementById("live-plot").addEventListener("click", () => toggleLivePlot());
+document.getElementById("record-log").addEventListener("click", () => toggleRecord());
+document.getElementById("download-log").addEventListener("click", () => downloadLog());
+document.getElementById("print-check").addEventListener("click", () => printChecklist().catch(showError));
 
 channelList.addEventListener("focusin", (event) => {
-  if (event.target instanceof HTMLInputElement) {
+  if (event.target instanceof HTMLInputElement && event.target.type === "range") {
     state.editing = true;
   }
 });
@@ -53,6 +61,124 @@ setInterval(() => refreshStatus().catch(showError), 1000);
 setInterval(() => refreshSlaves().catch(showError), 1000);
 setInterval(() => refreshChannels().catch(showError), 250);
 
+function selectTab(activeId) {
+  for (const id of ["tab-direct", "tab-ads", "tab-map"]) {
+    const tab = document.getElementById(id);
+    const on = id === activeId;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", on ? "true" : "false");
+  }
+}
+
+function showMap() {
+  document.getElementById("panel-ads").hidden = true;
+  document.getElementById("panel-direct").hidden = true;
+  document.getElementById("panel-map").hidden = false;
+  selectTab("tab-map");
+  renderMap();
+}
+
+function renderMap() {
+  const map = document.getElementById("map");
+  const empty = document.getElementById("map-empty");
+  if (!map || !empty) {
+    return;
+  }
+  map.replaceChildren();
+  empty.hidden = state.slaves.length > 0;
+  if (!state.slaves.length) {
+    return;
+  }
+  const nodes = [
+    {
+      kind: "master",
+      title: state.mode === "ads" && !state.preview ? "CX" : "This PC",
+      subtitle: "master",
+      position: null,
+    },
+  ];
+  for (const slave of state.slaves) {
+    nodes.push({
+      kind: mapKind(slave),
+      title: slave.type || slave.name || "Slave",
+      subtitle: slave.name || "",
+      detail: [slave.state, slave.link].filter(Boolean).join(" · "),
+      position: slave.position,
+    });
+  }
+  const perRow = 5;
+  for (let start = 0; start < nodes.length; start += perRow) {
+    const rowIndex = start / perRow;
+    const chunk = nodes.slice(start, start + perRow);
+    const display = rowIndex % 2 === 1 ? chunk.slice().reverse() : chunk;
+    const line = document.createElement("div");
+    line.className = `map-line ${rowIndex % 2 === 1 ? "drop-left" : "drop-right"}`;
+    const widest = Math.min(perRow, nodes.length);
+    line.style.width = `${widest * 128 + Math.max(0, widest - 1) * 28}px`;
+    const row = document.createElement("div");
+    row.className = "map-row";
+    if (rowIndex % 2 === 1) {
+      row.style.width = "100%";
+      row.style.justifyContent = "flex-end";
+    }
+    display.forEach((node, index) => {
+      if (index > 0) {
+        const link = document.createElement("div");
+        link.className = "map-link";
+        row.appendChild(link);
+      }
+      row.appendChild(mapNode(node));
+    });
+    line.appendChild(row);
+    if (start + perRow < nodes.length) {
+      const down = document.createElement("div");
+      down.className = "map-down";
+      line.appendChild(down);
+    }
+    map.appendChild(line);
+  }
+}
+
+function mapKind(slave) {
+  const type = String(slave.type || "");
+  if (type.startsWith("EK")) {
+    return "coupler";
+  }
+  if (type.startsWith("CU") || /1122|1110|junction/i.test(`${type} ${slave.name || ""}`)) {
+    return "junction";
+  }
+  return "terminal";
+}
+
+function mapNode(node) {
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = `map-node ${node.kind}`;
+  if (node.position !== null && node.position === state.selected) {
+    card.classList.add("selected");
+  }
+  const title = document.createElement("strong");
+  title.textContent = node.title;
+  const subtitle = document.createElement("span");
+  subtitle.textContent = node.subtitle;
+  card.append(title, subtitle);
+  if (node.detail) {
+    const detail = document.createElement("span");
+    detail.textContent = node.detail;
+    card.appendChild(detail);
+  }
+  if (node.position !== null) {
+    card.addEventListener("click", () => {
+      state.selected = node.position;
+      state.signature = "";
+      state.traces = {};
+      renderSlaves();
+      refreshChannels().catch(showError);
+    });
+  }
+  return card;
+}
+
 function setMode(mode) {
   if (state.preview && mode !== "ads") {
     state.preview = false;
@@ -64,10 +190,8 @@ function setMode(mode) {
   state.signature = "";
   document.getElementById("panel-ads").hidden = mode !== "ads";
   document.getElementById("panel-direct").hidden = mode !== "direct";
-  document.getElementById("tab-ads").classList.toggle("active", mode === "ads");
-  document.getElementById("tab-direct").classList.toggle("active", mode === "direct");
-  document.getElementById("tab-ads").setAttribute("aria-selected", mode === "ads" ? "true" : "false");
-  document.getElementById("tab-direct").setAttribute("aria-selected", mode === "direct" ? "true" : "false");
+  document.getElementById("panel-map").hidden = true;
+  selectTab(mode === "ads" ? "tab-ads" : "tab-direct");
   document.getElementById("export-xlsx").href = `/api/export.xlsx?mode=${mode}`;
   document.getElementById("export-csv").href = `/api/export.csv?mode=${mode}`;
   clearChannels();
@@ -263,8 +387,8 @@ async function togglePreview() {
     state.signature = "";
     document.getElementById("panel-ads").hidden = false;
     document.getElementById("panel-direct").hidden = true;
-    document.getElementById("tab-ads").classList.add("active");
-    document.getElementById("tab-direct").classList.remove("active");
+    document.getElementById("panel-map").hidden = true;
+    selectTab("tab-ads");
     document.getElementById("preview").textContent = "Hide sample";
   }
   await refreshStatus();
@@ -425,6 +549,7 @@ function renderSlaves() {
     appendCell(row, slave.link);
     slaveBody.appendChild(row);
   }
+  renderMap();
 }
 
 function appendCell(row, value) {
@@ -437,14 +562,7 @@ async function refreshChannels() {
   if (state.selected === null || state.editing) {
     return;
   }
-  const payload = await api(
-    state.preview
-      ? `/api/preview/slaves/${state.selected}`
-      : state.mode === "ads"
-        ? `/api/ads/slaves/${state.selected}`
-        : `/api/direct/slaves/${state.selected}`
-  );
-  renderChannels(payload);
+  renderChannels(await api(channelPath(state.selected)));
 }
 
 function renderChannels(payload) {
@@ -461,21 +579,28 @@ function renderChannels(payload) {
     bits.push(payload.write_block_reason);
   }
   channelNote.textContent = bits.join(" · ") || "No process data.";
+  state.watched = {
+    position: payload.position,
+    name: payload.name || "",
+    type: payload.type_name || "",
+  };
   const signature = (payload.channels || []).map((channel) => `${channel.key}:${channel.kind}`).join("|")
     + (payload.raw || []).map((chunk) => chunk.direction + chunk.hex).join("|");
   if (signature === state.signature) {
     updateChannelValues(payload.channels || []);
     for (const channel of payload.channels || []) {
-      recordTrace(channel);
+      noteSample(channel);
     }
+    refreshLogButton();
     return;
   }
   state.signature = signature;
   channelList.replaceChildren();
   for (const channel of payload.channels || []) {
     channelList.appendChild(renderChannel(channel));
-    recordTrace(channel);
+    noteSample(channel);
   }
+  refreshLogButton();
   for (const chunk of payload.raw || []) {
     const block = document.createElement("div");
     block.className = "channel";
@@ -546,6 +671,7 @@ function renderChannel(channel) {
     canvas.className = "trace";
     block.appendChild(canvas);
   }
+  block.appendChild(renderCheck(channel));
   return block;
 }
 
@@ -584,6 +710,169 @@ function updateChannelValues(channels) {
       control.textContent = channel.value === null || channel.value === undefined ? "—" : String(channel.value);
     }
   }
+}
+
+function channelPath(position) {
+  if (state.preview) {
+    return `/api/preview/slaves/${position}`;
+  }
+  return state.mode === "ads" ? `/api/ads/slaves/${position}` : `/api/direct/slaves/${position}`;
+}
+
+function loadChecks() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("ethercat-check-io") || "{}");
+    return saved && typeof saved === "object" ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+function ioKey(position, key) {
+  return `${position}|${key}`;
+}
+
+function renderCheck(channel) {
+  const position = state.watched ? state.watched.position : state.selected;
+  const saved = state.checks[ioKey(position, channel.key)] || {};
+  const row = document.createElement("label");
+  row.className = "check-io";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = Boolean(saved.checked);
+  box.addEventListener("change", () => saveCheck(position, channel.key, { checked: box.checked }));
+  const word = document.createElement("span");
+  word.textContent = "Checked";
+  const comment = document.createElement("input");
+  comment.type = "text";
+  comment.placeholder = "Comment";
+  comment.value = saved.comment || "";
+  comment.addEventListener("input", () => saveCheck(position, channel.key, { comment: comment.value }));
+  row.append(box, word, comment);
+  return row;
+}
+
+function saveCheck(position, key, patch) {
+  const id = ioKey(position, key);
+  const current = state.checks[id] || { checked: false, comment: "" };
+  state.checks[id] = { ...current, ...patch };
+  localStorage.setItem("ethercat-check-io", JSON.stringify(state.checks));
+}
+
+function noteSample(channel) {
+  recordTrace(channel);
+  appendLog(channel);
+}
+
+function toggleRecord() {
+  state.recording = !state.recording;
+  const button = document.getElementById("record-log");
+  button.classList.toggle("armed", state.recording);
+  button.textContent = state.recording ? "Recording" : "Record";
+}
+
+function appendLog(channel) {
+  if (!state.recording || !state.watched || !traceKind(channel)) {
+    return;
+  }
+  if (channel.value === null || channel.value === undefined) {
+    return;
+  }
+  const value = channel.kind === "bool" ? (channel.value ? 1 : 0) : channel.value;
+  state.log.push({
+    time: new Date().toISOString(),
+    position: state.watched.position,
+    slave: state.watched.name,
+    type: state.watched.type,
+    channel: channel.name,
+    direction: channel.direction,
+    kind: channel.kind,
+    value,
+  });
+  if (state.log.length > 200000) {
+    state.log.splice(0, state.log.length - 200000);
+  }
+}
+
+function refreshLogButton() {
+  const button = document.getElementById("download-log");
+  button.disabled = state.log.length === 0;
+  button.textContent = state.log.length ? `Download log (${state.log.length})` : "Download log";
+}
+
+function downloadLog() {
+  const columns = ["time", "position", "slave", "type", "channel", "direction", "kind", "value"];
+  const lines = [columns.join(",")];
+  for (const row of state.log) {
+    lines.push(columns.map((column) => csvCell(row[column])).join(","));
+  }
+  const blob = new Blob([`\uFEFF${lines.join("\r\n")}`], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  link.href = URL.createObjectURL(blob);
+  link.download = `ethercat-log-${stamp}.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function csvCell(value) {
+  const text = value === null || value === undefined ? "" : String(value);
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+async function printChecklist() {
+  if (!state.slaves.length) {
+    throw new Error("Open a slave list before printing the checklist.");
+  }
+  const report = document.getElementById("report");
+  report.replaceChildren();
+  const title = document.createElement("h2");
+  title.textContent = "EtherCAT I/O checklist";
+  const intro = document.createElement("p");
+  const rows = [];
+  for (const slave of state.slaves) {
+    const payload = await api(channelPath(slave.position));
+    for (const channel of payload.channels || []) {
+      const saved = state.checks[ioKey(payload.position, channel.key)] || {};
+      rows.push({
+        slave: payload.name || slave.name,
+        type: payload.type_name || slave.type,
+        channel: channel.name,
+        direction: channel.direction,
+        value: channel.value === null || channel.value === undefined
+          ? ""
+          : channel.kind === "bool"
+            ? (channel.value ? "1" : "0")
+            : String(channel.value),
+        checked: saved.checked ? "Yes" : "No",
+        comment: saved.comment || "",
+      });
+    }
+  }
+  const done = rows.filter((row) => row.checked === "Yes").length;
+  intro.textContent = `${new Date().toLocaleString()} · ${done} of ${rows.length} checked`;
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  for (const name of ["Terminal", "Type", "Channel", "Direction", "Value", "Checked", "Comment"]) {
+    const cell = document.createElement("th");
+    cell.textContent = name;
+    head.appendChild(cell);
+  }
+  table.appendChild(head);
+  for (const row of rows) {
+    const line = document.createElement("tr");
+    for (const value of [row.slave, row.type, row.channel, row.direction, row.value, row.checked, row.comment]) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      line.appendChild(cell);
+    }
+    table.appendChild(line);
+  }
+  report.append(title, intro, table);
+  window.print();
 }
 
 function toggleLivePlot() {

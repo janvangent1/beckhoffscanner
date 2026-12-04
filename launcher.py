@@ -43,7 +43,7 @@ class LauncherApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _apply_icon(self) -> None:
-        icon = Path(__file__).resolve().parent / "ethercat_check" / "static" / "favicon.png"
+        icon = _bundle_dir() / "ethercat_check" / "static" / "favicon.png"
         try:
             image = tk.PhotoImage(file=str(icon))
         except tk.TclError:
@@ -99,18 +99,7 @@ class LauncherApp(tk.Tk):
         self._log(f"Starting server at {page_url()}")
         try:
             self._proc = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "uvicorn",
-                    "ethercat_check.web:app",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    "8765",
-                    "--log-level",
-                    "info",
-                ],
+                _server_command(),
                 cwd=str(app_dir()),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -181,9 +170,8 @@ class LauncherApp(tk.Tk):
             "The server in this window will stop so the new window can use the same address.",
         ):
             return
-        launcher = Path(__file__).resolve()
         try:
-            status, handle = run_elevated(command_line([str(launcher)]), app_dir())
+            status, handle = run_elevated(_elevated_launcher_args(), app_dir())
         except OSError as exc:
             messagebox.showerror("EtherCAT check", str(exc))
             return
@@ -250,7 +238,81 @@ def _request_shutdown() -> None:
         return
 
 
+def _bundle_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return Path(__file__).resolve().parent
+
+
+def _server_command() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--server"]
+    return [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "ethercat_check.web:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8765",
+        "--log-level",
+        "info",
+    ]
+
+
+def _elevated_launcher_args() -> str:
+    if getattr(sys, "frozen", False):
+        return ""
+    return command_line([str(Path(__file__).resolve())])
+
+
+def _startup_log() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "ethercat-check.log"
+    return app_dir() / "ethercat-check.log"
+
+
+def _trace(text: str) -> None:
+    try:
+        with _startup_log().open("a", encoding="utf-8") as handle:
+            handle.write(text.rstrip() + "\n")
+    except OSError:
+        return
+
+
+def _ensure_stdio() -> None:
+    """A windowed executable has no console. Keep a stream for the server log."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    stream = _startup_log().open("a", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+
+
+def _run_server() -> None:
+    import uvicorn
+
+    _trace("Loading the page.")
+    from ethercat_check.web import app
+
+    _trace("Starting the page.")
+    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+
+
 def main() -> None:
+    _ensure_stdio()
+    if "--server" in sys.argv:
+        _run_server()
+        return
+    if "--set-nic" in sys.argv:
+        sys.argv = [sys.argv[0], *[item for item in sys.argv[1:] if item != "--set-nic"]]
+        from ethercat_check.set_nic_address import main as set_address
+
+        set_address()
+        return
     restart_with_project_python(Path(__file__))
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("EtherCATCheck.Launcher")
@@ -259,4 +321,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        import traceback
+
+        _trace(traceback.format_exc())
+        raise

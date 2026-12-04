@@ -1,7 +1,10 @@
 .venv/
 __pycache__/
 *.pyc
+build/
+dist/
 settings.json
 nic-apply.log
+ethercat-check.log
 preview-screenshots/
 *.exe

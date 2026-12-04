@@ -6,7 +6,7 @@
   <title>EtherCAT check</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="/static/favicon.png">
-  <link rel="stylesheet" href="/static/style.css?v=8">
+  <link rel="stylesheet" href="/static/style.css?v=11">
 </head>
 <body>
   <header>
@@ -20,6 +20,7 @@
   <div class="tabs" role="tablist">
     <button type="button" id="tab-direct" class="tab active" role="tab" aria-selected="true">Direct (this PC)</button>
     <button type="button" id="tab-ads" class="tab" role="tab" aria-selected="false">Live (ADS)</button>
+    <button type="button" id="tab-map" class="tab" role="tab" aria-selected="false">Map</button>
   </div>
 
   <section id="panel-ads" class="panel" hidden>
@@ -69,6 +70,12 @@
     <p id="direct-status" class="status"></p>
   </section>
 
+  <section id="panel-map" class="panel" hidden>
+    <p class="help">Daisy-chain order from the last scan. The frame visits each device from the master, along the row, and continues on the next row. A junction stays in that walk order.</p>
+    <div id="map" class="map"></div>
+    <p id="map-empty" class="muted">Scan the bus to draw the layout.</p>
+  </section>
+
   <div class="workspace">
     <section class="table-wrap">
       <div class="toolbar">
@@ -95,13 +102,20 @@
     <aside class="channels">
       <div class="toolbar">
         <h2 id="channel-title">Channels</h2>
+      </div>
+      <div class="toolbar channel-tools">
         <button type="button" id="live-plot" title="Last 60 seconds. Digital traces are 0 or 1. Analog traces are raw counts.">Live plot</button>
+        <button type="button" id="record-log" title="Store each sample from the terminal you are viewing. Switch terminals to add them to the same log.">Record</button>
+        <button type="button" id="download-log" disabled>Download log</button>
+        <button type="button" id="print-check" title="Print the checklist. In the print dialog, choose Save as PDF.">Print checklist</button>
       </div>
       <p id="channel-note" class="muted">Select a slave.</p>
       <div id="channel-list"></div>
     </aside>
   </div>
 
-  <script src="/static/app.js?v=11"></script>
+  <section id="report" class="report"></section>
+
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>
