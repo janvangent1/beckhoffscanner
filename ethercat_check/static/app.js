@@ -43,6 +43,7 @@ document.getElementById("adapter").addEventListener("change", () => onAdapterCha
 document.getElementById("nic-static").addEventListener("click", () => setNicAddress(false).catch(showError));
 document.getElementById("nic-dhcp").addEventListener("click", () => setNicAddress(true).catch(showError));
 document.getElementById("nic-driver").addEventListener("click", () => installPacketDriver().catch(showError));
+document.getElementById("nic-details").addEventListener("toggle", () => updateNicLayout());
 document.getElementById("direct-arm").addEventListener("click", () => armDirect().catch(showError));
 document.getElementById("live-plot").addEventListener("click", () => toggleLivePlot());
 document.getElementById("record-log").addEventListener("click", () => toggleRecord());
@@ -484,7 +485,31 @@ function applyStatus(status) {
   }
   document.getElementById("direct-status").textContent = directParts.join(" · ");
   updateDirectButtons();
+  updateNicLayout();
   updateBanner();
+}
+
+function updateNicLayout() {
+  const direct = state.directStatus || {};
+  const connected = direct.phase === "scanned" || direct.phase === "running";
+  const details = document.getElementById("nic-details");
+  if (!details) {
+    return;
+  }
+  if (connected && !state.nicWasConnected) {
+    details.open = false;
+  } else if (!connected && state.nicWasConnected) {
+    details.open = true;
+  }
+  state.nicWasConnected = connected;
+  const summary = document.getElementById("nic-summary");
+  const ip = document.getElementById("nic-ip").value.trim();
+  const mask = document.getElementById("nic-mask").value.trim();
+  if (!details.open && ip) {
+    summary.textContent = mask ? `${ip} · ${mask}` : ip;
+  } else {
+    summary.textContent = "IP address";
+  }
 }
 
 function updateDirectButtons() {
@@ -634,6 +659,8 @@ function renderChannels(payload) {
     refreshLogButton();
     return;
   }
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
   state.signature = signature;
   channelList.replaceChildren();
   for (const channel of payload.channels || []) {
@@ -652,6 +679,8 @@ function renderChannels(payload) {
     block.append(label, value);
     channelList.appendChild(block);
   }
+  window.scrollTo(scrollX, scrollY);
+  requestAnimationFrame(() => window.scrollTo(scrollX, scrollY));
 }
 
 function renderChannel(channel) {
@@ -678,6 +707,7 @@ function renderChannel(channel) {
     control.textContent = channel.value ? "1" : "0";
     control.classList.toggle("on", Boolean(channel.value));
     control.disabled = !channel.enabled;
+    control.addEventListener("mousedown", (event) => event.preventDefault());
     control.addEventListener("click", () => writeChannel(channel.key, control.textContent !== "1"));
   } else if (channel.kind === "int16" && channel.direction === "output") {
     control = document.createElement("div");
@@ -1089,7 +1119,6 @@ async function writeChannel(key, value) {
       : `/api/direct/write/${state.selected}`;
   try {
     await api(path, { method: "POST", body: JSON.stringify({ key, value }) });
-    state.signature = "";
     await refreshChannels();
   } catch (error) {
     showError(error);

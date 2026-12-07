@@ -6,7 +6,7 @@
   <title>EtherCAT check</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="/static/favicon.png">
-  <link rel="stylesheet" href="/static/style.css?v=17">
+  <link rel="stylesheet" href="/static/style.css?v=18">
 </head>
 <body>
   <header>
@@ -55,18 +55,21 @@
         <button type="button" id="direct-stop">Stop</button>
       </div>
     </div>
-    <p class="help">The address applies only to the adapter selected above. A direct scan does not need an IP address. Set one when this PC must reach a CX on a fixed machine subnet. Use automatic (DHCP) to put an office adapter back. If the packet driver is missing, Install packet driver appears in yellow. Live ADS does not need it.</p>
-    <div class="fields">
-      <label>IP address <input id="nic-ip" autocomplete="off" spellcheck="false"></label>
-      <label>Subnet mask <input id="nic-mask" autocomplete="off" spellcheck="false" value="255.255.255.0"></label>
-      <label>Gateway (optional) <input id="nic-gateway" autocomplete="off" spellcheck="false"></label>
-      <div class="actions">
-        <button type="button" id="nic-static">Set this address</button>
-        <button type="button" id="nic-dhcp">Use automatic (DHCP)</button>
-        <button type="button" id="nic-driver" hidden>Install packet driver…</button>
+    <details id="nic-details" open>
+      <summary id="nic-summary">IP address</summary>
+      <p class="help">The address applies only to the adapter selected above. A direct scan does not need an IP address. Set one when this PC must reach a CX on a fixed machine subnet. Use automatic (DHCP) to put an office adapter back. If the packet driver is missing, Install packet driver appears in yellow. Live ADS does not need it.</p>
+      <div class="fields">
+        <label>IP address <input id="nic-ip" autocomplete="off" spellcheck="false"></label>
+        <label>Subnet mask <input id="nic-mask" autocomplete="off" spellcheck="false" value="255.255.255.0"></label>
+        <label>Gateway (optional) <input id="nic-gateway" autocomplete="off" spellcheck="false"></label>
+        <div class="actions">
+          <button type="button" id="nic-static">Set this address</button>
+          <button type="button" id="nic-dhcp">Use automatic (DHCP)</button>
+          <button type="button" id="nic-driver" hidden>Install packet driver…</button>
+        </div>
       </div>
-    </div>
-    <p id="nic-note" class="status"></p>
+      <p id="nic-note" class="status"></p>
+    </details>
     <p id="direct-status" class="status"></p>
   </section>
 
@@ -117,6 +120,6 @@
 
   <section id="report" class="report"></section>
 
-  <script src="/static/app.js?v=20"></script>
+  <script src="/static/app.js?v=22"></script>
 </body>
 </html>

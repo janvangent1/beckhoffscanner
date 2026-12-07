@@ -121,6 +121,7 @@ class DirectBus:
                 "the CX is not still master of this port."
             )
         slaves = _read_scan(master)
+        _attach_pdo_maps(master, slaves)
         with self._lock:
             self._master = master
             self._slaves = slaves
@@ -140,6 +141,7 @@ class DirectBus:
                 master.config_map()
             except Exception as exc:
                 raise DirectError(f"Could not map process data: {exc}") from exc
+            _attach_pdo_maps(master, self._slaves)
             self._zero_outputs()
             if not _reached(master, _safeop(master)):
                 _acknowledge_errors(master)
@@ -228,13 +230,10 @@ class DirectBus:
                 outputs = b""
             phase = self._phase
             armed = self.armed
-            if (
-                slave.pdo_map is None
-                and classify(slave.identity.family, slave.identity.number, slave.identity.type_name) == "safety"
-            ):
+            if slave.pdo_map is None and phase != "running":
                 slave.pdo_map = _read_pdo_map(device)
             pdo_map = slave.pdo_map or []
-        layout = layout_process(slave.identity, inputs, outputs)
+        layout = layout_process(slave.identity, inputs, outputs, pdo_map)
         if layout.io_class == "safety":
             views, safety_note = describe_safety(slave.identity, pdo_map, inputs, outputs)
             if views:
@@ -329,7 +328,12 @@ class DirectBus:
             slave = self._slave(position)
             device = self._master.slaves[position]
             output = bytearray(device.output)
-            layout = layout_process(slave.identity, bytes(device.input), bytes(output))
+            layout = layout_process(
+                slave.identity,
+                bytes(device.input),
+                bytes(output),
+                slave.pdo_map,
+            )
             channel = next((item for item in layout.channels if item.key == key), None)
             if channel is None or not channel.writable:
                 raise DirectError("This channel cannot be forced.")
@@ -513,6 +517,18 @@ def _read_scan(master: object) -> list[_Slave]:
             _Slave(position=position, address=address, identity=identity, status=status)
         )
     return slaves
+
+
+def _attach_pdo_maps(master: object, slaves: list[_Slave]) -> None:
+    """Read each slave's PDO assignment before the process-data cycle starts."""
+    try:
+        devices = list(master.slaves)
+    except Exception:
+        return
+    for slave in slaves:
+        if slave.position >= len(devices):
+            continue
+        slave.pdo_map = _read_pdo_map(devices[slave.position])
 
 
 def _read_pdo_map(device: object) -> list[MappedEntry]:

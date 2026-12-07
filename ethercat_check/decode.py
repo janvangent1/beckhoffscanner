@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from ethercat_check.modules import lookup
+from ethercat_check.modules import Module, lookup
 
 BECKHOFF_VENDOR_ID = 2
 
@@ -177,6 +177,7 @@ def layout_process(
     identity: Identity,
     input_image: bytes,
     output_image: bytes,
+    entries: list[MappedEntry] | None = None,
 ) -> ProcessLayout:
     """Split PDO bytes into channels. Leftover bytes stay raw and not writable."""
     module = lookup(identity.family, identity.number)
@@ -193,8 +194,26 @@ def layout_process(
         _append_raw(raw, "input", input_image)
         _append_digital(channels, raw, "output", output_image, out_hint, writable=True)
     elif io_class == "digital_both":
-        _append_digital(channels, raw, "input", input_image, in_hint, writable=False)
-        _append_digital(channels, raw, "output", output_image, out_hint, writable=True)
+        _append_digital(
+            channels,
+            raw,
+            "input",
+            input_image,
+            in_hint,
+            writable=False,
+            connector=module.input_connector,
+        )
+        _append_digital(
+            channels,
+            raw,
+            "output",
+            output_image,
+            out_hint,
+            writable=True,
+            bit_offset=module.output_bit,
+            first_number=module.output_number,
+            connector=module.output_connector,
+        )
     elif io_class == "analog_in":
         _append_analog(channels, raw, "input", input_image, in_hint, writable=False)
         _append_raw(raw, "output", output_image)
@@ -220,7 +239,97 @@ def layout_process(
         _append_raw(raw, "input", input_image)
         _append_raw(raw, "output", output_image)
 
+    if entries:
+        channels = _overlay_mapped_bits(channels, entries, module, in_hint, out_hint)
     return ProcessLayout(io_class=io_class, channels=channels, raw=raw)
+
+
+def _overlay_mapped_bits(
+    channels: list[ChannelSpec],
+    entries: list[MappedEntry],
+    module: Module,
+    in_hint: int | None,
+    out_hint: int | None,
+) -> list[ChannelSpec]:
+    """Place digital channels on the bits the slave's PDO assignment actually uses.
+
+    A library guess packs outputs from bit 0. Some default PDOs, such as the
+    EP2308, insert a gap first. The assignment is the bit position that lights
+    the terminal. Padding entries are already skipped by the reader.
+    """
+    mapped_inputs = _mapped_bools(
+        entries,
+        "input",
+        module.inputs if module.inputs is not None else in_hint,
+        1,
+        module.input_connector,
+        writable=False,
+    )
+    mapped_outputs = _mapped_bools(
+        entries,
+        "output",
+        module.outputs if module.outputs is not None else out_hint,
+        module.output_number,
+        module.output_connector,
+        writable=True,
+    )
+    if not mapped_inputs and not mapped_outputs:
+        return channels
+    kept: list[ChannelSpec] = []
+    for channel in channels:
+        if channel.kind == "bool" and channel.direction == "input" and mapped_inputs:
+            continue
+        if channel.kind == "bool" and channel.direction == "output" and mapped_outputs:
+            continue
+        kept.append(channel)
+    return kept + mapped_inputs + mapped_outputs
+
+
+def _mapped_bools(
+    entries: list[MappedEntry],
+    direction: str,
+    expected: int | None,
+    first_number: int,
+    connector: int | None,
+    writable: bool,
+) -> list[ChannelSpec]:
+    selected = [entry for entry in entries if _is_channel_bit(entry, direction)]
+    if not selected:
+        return []
+    selected.sort(key=lambda entry: entry.bit_offset)
+    use_library_names = expected is not None and len(selected) == expected
+    prefix = "in" if direction == "input" else "out"
+    label = "Input" if direction == "input" else "Output"
+    channels: list[ChannelSpec] = []
+    for step, entry in enumerate(selected):
+        if use_library_names:
+            number = first_number + step
+            socket = None if connector is None else connector + step
+        else:
+            number = ((entry.index & 0x0FF0) // 0x10) + 1
+            socket = None
+        name = f"{label} {number}"
+        if socket is not None:
+            name = f"{name} · connector {socket}"
+        channels.append(
+            ChannelSpec(
+                key=f"{prefix}-bool-{entry.bit_offset}",
+                name=name,
+                direction=direction,
+                kind="bool",
+                index=entry.bit_offset,
+                writable=writable,
+            )
+        )
+    return channels
+
+
+def _is_channel_bit(entry: MappedEntry, direction: str) -> bool:
+    if entry.direction != direction or entry.bit_length != 1 or entry.subindex != 1:
+        return False
+    if direction == "input":
+        return 0x6000 <= entry.index <= 0x6FF0 and (entry.index & 0x000F) == 0
+    return 0x7000 <= entry.index <= 0x7FF0 and (entry.index & 0x000F) == 0
 
 
 def classify(family: str | None, number: int | None, type_name: str) -> str:
@@ -715,17 +824,25 @@ def _append_digital(
     image: bytes,
     hint: int | None,
     writable: bool,
+    bit_offset: int = 0,
+    first_number: int = 1,
+    connector: int | None = None,
 ) -> None:
-    count, extra = _split_digital(image, hint)
+    count, extra = _split_digital(image, hint, bit_offset)
     prefix = "in" if direction == "input" else "out"
-    for index in range(count):
+    label = "Input" if direction == "input" else "Output"
+    for step in range(count):
+        bit = bit_offset + step
+        name = f"{label} {first_number + step}"
+        if connector is not None:
+            name = f"{name} · connector {connector + step}"
         channels.append(
             ChannelSpec(
-                key=f"{prefix}-bool-{index}",
-                name=f"{'Input' if direction == 'input' else 'Output'} {index + 1}",
+                key=f"{prefix}-bool-{bit}",
+                name=name,
                 direction=direction,
                 kind="bool",
-                index=index,
+                index=bit,
                 writable=writable and direction == "output",
             )
         )
@@ -833,16 +950,16 @@ def _append_raw(raw: list[RawChunk], direction: str, image: bytes) -> None:
         raw.append(RawChunk(direction=direction, hex=image.hex()))
 
 
-def _split_digital(image: bytes, hint: int | None) -> tuple[int, bytes]:
+def _split_digital(image: bytes, hint: int | None, bit_offset: int = 0) -> tuple[int, bytes]:
     capacity = len(image) * 8
-    if capacity == 0:
-        return 0, b""
+    if capacity <= bit_offset:
+        return 0, image
     if hint is None:
         if capacity <= 32:
-            return capacity, b""
+            return capacity - bit_offset, b""
         return 0, image
-    count = min(hint, capacity)
-    used = (count + 7) // 8
+    count = min(hint, capacity - bit_offset)
+    used = (bit_offset + count + 7) // 8
     return count, image[used:]
 
 

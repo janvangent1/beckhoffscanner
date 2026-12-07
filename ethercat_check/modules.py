@@ -36,6 +36,10 @@ class Module:
     inputs: int | None = None
     outputs: int | None = None
     note: str = ""
+    output_bit: int = 0
+    output_number: int = 1
+    input_connector: int | None = None
+    output_connector: int | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +56,10 @@ def _combi(
     *,
     configurable: bool = False,
     coupler: bool = False,
+    output_bit: int = 0,
+    output_number: int = 1,
+    input_connector: int | None = None,
+    output_connector: int | None = None,
 ) -> _Listed:
     if configurable:
         group = f"{inputs} in or out"
@@ -59,19 +67,56 @@ def _combi(
             f"Combined input and output card. Each of the {inputs} channels "
             "can be an input or an output."
         )
+        if output_number != 1:
+            last = output_number + outputs - 1
+            note += f" Outputs are channels {output_number}-{last}."
+    elif coupler and output_number != 1:
+        last = output_number + outputs - 1
+        group = f"{inputs} in + outputs {output_number}-{last}"
+        note = (
+            f"Coupler with built-in I/O. Inputs 1-{inputs} and "
+            f"outputs {output_number}-{last}."
+        )
     elif coupler:
         group = f"{inputs} in + {outputs} out"
         note = (
             f"Coupler with built-in I/O. {inputs} digital inputs and "
             f"{outputs} digital outputs."
         )
+    elif output_number != 1:
+        last = output_number + outputs - 1
+        group = f"{inputs} in + outputs {output_number}-{last}"
+        if input_connector is not None and output_connector is not None:
+            note = (
+                f"Combined input and output card. Inputs 1-{inputs} are "
+                f"connectors {input_connector}-{input_connector + inputs - 1}. "
+                f"Outputs {output_number}-{last} are connectors "
+                f"{output_connector}-{output_connector + outputs - 1}."
+            )
+        else:
+            note = (
+                f"Combined input and output card. Inputs 1-{inputs} and "
+                f"outputs {output_number}-{last}."
+            )
     else:
         group = f"{inputs} in + {outputs} out"
         note = (
             f"Combined input and output card. {inputs} digital inputs and "
             f"{outputs} digital outputs."
         )
-    return _Listed("digital_both", group, inputs, outputs, note, number, families)
+    return _Listed(
+        "digital_both",
+        group,
+        inputs,
+        outputs,
+        note,
+        output_bit,
+        output_number,
+        input_connector,
+        output_connector,
+        number,
+        families,
+    )
 
 
 # Numbers that do not follow the thousands-digit group, or whose input and
@@ -84,32 +129,31 @@ _LISTED: tuple[_Listed, ...] = (
         0,
         0,
         "Combined input and output card with timestamps. Extra bytes stay raw.",
-        1259,
-        None,
+        number=1259,
     ),
-    _Listed("digital_in", "Digital input", 16, None, "", 1862, None),
-    _Listed("digital_in", "Digital input", 16, None, "", 1872, None),
-    _Listed("digital_out", "Digital output", None, 16, "", 2872, None),
+    _Listed("digital_in", "Digital input", 16, None, "", number=1862),
+    _Listed("digital_in", "Digital input", 16, None, "", number=1872),
+    _Listed("digital_out", "Digital output", None, 16, "", number=2872),
     _combi(1852, 8, 8, None),
     _combi(1859, 8, 8, None),
-    _combi(2308, 4, 4, frozenset({"EP", "EPP"})),
-    _combi(2316, 8, 8, frozenset({"EP", "EPP"})),
-    _combi(2318, 4, 4, frozenset({"EP", "EPP"})),
-    _combi(2328, 4, 4, frozenset({"EP", "EPP"})),
-    _combi(2338, 8, 8, frozenset({"EP", "EPP"}), configurable=True),
-    _combi(2339, 16, 16, frozenset({"EP", "EPP"}), configurable=True),
-    _combi(2349, 16, 16, frozenset({"EP", "EPP"}), configurable=True),
-    _combi(1814, 4, 4, frozenset({"EK"}), coupler=True),
-    _combi(1818, 8, 4, frozenset({"EK"}), coupler=True),
-    _combi(1828, 4, 8, frozenset({"EK"}), coupler=True),
+    _combi(2308, 4, 4, frozenset({"EP", "EPP"}), output_bit=4, output_number=5, input_connector=0, output_connector=4),
+    _combi(2316, 8, 8, frozenset({"EP", "EPP"}), output_number=9),
+    _combi(2318, 4, 4, frozenset({"EP", "EPP"}), output_bit=4, output_number=5, input_connector=0, output_connector=4),
+    _combi(2328, 4, 4, frozenset({"EP", "EPP"}), output_bit=4, output_number=5, input_connector=0, output_connector=4),
+    _combi(2338, 8, 8, frozenset({"EP", "EPP"}), configurable=True, output_number=9),
+    _combi(2339, 16, 16, frozenset({"EP", "EPP"}), configurable=True, output_number=17),
+    _combi(2349, 16, 16, frozenset({"EP", "EPP"}), configurable=True, output_number=17),
+    _combi(1814, 4, 4, frozenset({"EK"}), coupler=True, output_number=5),
+    _combi(1818, 8, 4, frozenset({"EK"}), coupler=True, output_number=9),
+    _combi(1828, 4, 8, frozenset({"EK"}), coupler=True, output_number=5),
     _Listed(
         "analog_both",
         "2 analog in + 2 analog out",
         2,
         2,
         "Analog combi. 2 inputs and 2 outputs.",
-        4374,
-        frozenset({"EL", "ED", "EP", "EJ"}),
+        number=4374,
+        families=frozenset({"EL", "ED", "EP", "EJ"}),
     ),
 )
 
@@ -120,7 +164,17 @@ def lookup(family: str | None, number: int | None) -> Module:
         return Module("drive", "Motion")
     listed = _listed(family, number)
     if listed is not None:
-        return Module(listed.kind, listed.group, listed.inputs, listed.outputs, listed.note)
+        return Module(
+            listed.kind,
+            listed.group,
+            listed.inputs,
+            listed.outputs,
+            listed.note,
+            listed.output_bit,
+            listed.output_number,
+            listed.input_connector,
+            listed.output_connector,
+        )
     if family in _COUPLER_FAMILIES:
         return Module("coupler", "Coupler", note=_COUPLER_NOTE)
     if number is None or (family is not None and family not in _IO_FAMILIES):

@@ -105,6 +105,16 @@ button.map-node { font: inherit; color: inherit; cursor: pointer; }
 
 .help { max-width: 78rem; margin-bottom: 12px; }
 
+#nic-details { margin-top: 8px; }
+#nic-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  width: max-content;
+}
+#nic-details:not([open]) { margin-bottom: 0; }
+#nic-details[open] summary { margin-bottom: 8px; }
+
 .fields {
   display: flex;
   flex-wrap: wrap;

@@ -249,17 +249,63 @@ class LayoutTests(unittest.TestCase):
         identity = _identity(0x09044052, "EP2308-0001")
         self.assertEqual(identity.type_name, "EP2308")
         self.assertEqual(identity.display_name, "EP2308-0001")
-        layout = layout_process(identity, bytes([0b0000_0101]), bytes([0b0000_1000]))
+        layout = layout_process(identity, bytes([0b0000_0101]), bytes([0b0001_0000]))
         self.assertEqual(layout.io_class, "digital_both")
         inputs = [channel for channel in layout.channels if channel.direction == "input"]
         outputs = [channel for channel in layout.channels if channel.direction == "output"]
-        self.assertEqual([channel.name for channel in inputs], ["Input 1", "Input 2", "Input 3", "Input 4"])
-        self.assertEqual([channel.name for channel in outputs], ["Output 1", "Output 2", "Output 3", "Output 4"])
+        self.assertEqual(
+            [channel.name for channel in inputs],
+            ["Input 1 · connector 0", "Input 2 · connector 1", "Input 3 · connector 2", "Input 4 · connector 3"],
+        )
+        self.assertEqual(
+            [channel.name for channel in outputs],
+            ["Output 5 · connector 4", "Output 6 · connector 5", "Output 7 · connector 6", "Output 8 · connector 7"],
+        )
+        self.assertEqual([channel.index for channel in outputs], [4, 5, 6, 7])
         self.assertTrue(all(not channel.writable for channel in inputs))
         self.assertTrue(all(channel.writable for channel in outputs))
         self.assertEqual(layout.raw, [])
         self.assertTrue(get_bit(bytes([0b0000_0101]), 0))
         self.assertTrue(terminal_allows_output(identity, "bool"))
+
+    def test_other_combis_pack_outputs_from_bit_zero(self) -> None:
+        cases = (
+            (_identity(0x07162C52, "EK1814"), ["Output 5", "Output 6", "Output 7", "Output 8"], [0, 1, 2, 3]),
+            (_identity(0x071A2C52, "EK1818"), ["Output 9", "Output 10", "Output 11", "Output 12"], [0, 1, 2, 3]),
+            (_identity(0x07242C52, "EK1828"), [f"Output {number}" for number in range(5, 13)], list(range(8))),
+            (_identity(0x090C4052, "EP2316"), [f"Output {number}" for number in range(9, 17)], list(range(8))),
+            (_identity(0x09224052, "EP2338"), [f"Output {number}" for number in range(9, 17)], list(range(8))),
+            (_identity(0x09234052, "EP2339"), [f"Output {number}" for number in range(17, 33)], list(range(16))),
+        )
+        for identity, names, indexes in cases:
+            layout = layout_process(identity, bytes(4), bytes(4))
+            outputs = [channel for channel in layout.channels if channel.direction == "output"]
+            self.assertEqual([channel.name for channel in outputs], names, identity.type_name)
+            self.assertEqual([channel.index for channel in outputs], indexes, identity.type_name)
+
+    def test_pdo_map_places_outputs_after_a_gap(self) -> None:
+        identity = _identity(0x07D43052, "EL2004")
+        entries = [
+            MappedEntry("output", 0x7000, 1, 1, 4),
+            MappedEntry("output", 0x7010, 1, 1, 5),
+            MappedEntry("output", 0x7020, 1, 1, 6),
+            MappedEntry("output", 0x7030, 1, 1, 7),
+        ]
+        layout = layout_process(identity, b"", bytes(1), entries)
+        outputs = [channel for channel in layout.channels if channel.direction == "output"]
+        self.assertEqual([channel.name for channel in outputs], ["Output 1", "Output 2", "Output 3", "Output 4"])
+        self.assertEqual([channel.index for channel in outputs], [4, 5, 6, 7])
+
+    def test_pdo_map_keeps_plain_outputs_at_bit_zero(self) -> None:
+        identity = _identity(0x07D83052, "EL2008")
+        entries = [
+            MappedEntry("output", 0x7000 + (channel * 0x10), 1, 1, channel)
+            for channel in range(8)
+        ]
+        layout = layout_process(identity, b"", bytes(1), entries)
+        outputs = [channel for channel in layout.channels if channel.direction == "output"]
+        self.assertEqual([channel.name for channel in outputs], [f"Output {number}" for number in range(1, 9)])
+        self.assertEqual([channel.index for channel in outputs], list(range(8)))
 
     def test_beckhoff_series(self) -> None:
         cases = [
@@ -282,10 +328,10 @@ class LayoutTests(unittest.TestCase):
             ("EL", 9011, "system", "System"),
             ("EK", 1100, "coupler", "Coupler"),
             ("EK", 1122, "coupler", "Coupler"),
-            ("EK", 1814, "digital_both", "4 in + 4 out"),
-            ("EK", 1818, "digital_both", "8 in + 4 out"),
-            ("EP", 2308, "digital_both", "4 in + 4 out"),
-            ("EP", 2316, "digital_both", "8 in + 8 out"),
+            ("EK", 1814, "digital_both", "4 in + outputs 5-8"),
+            ("EK", 1818, "digital_both", "8 in + outputs 9-12"),
+            ("EP", 2308, "digital_both", "4 in + outputs 5-8"),
+            ("EP", 2316, "digital_both", "8 in + outputs 9-16"),
             ("EP", 2338, "digital_both", "8 in or out"),
             ("EP", 2339, "digital_both", "16 in or out"),
             ("ELM", 3704, "analog_in", "Analog input"),
