@@ -1060,11 +1060,29 @@ async function printChecklist() {
   if (!state.slaves.length) {
     throw new Error("Open a slave list before printing the checklist.");
   }
-  const report = document.getElementById("report");
-  report.replaceChildren();
-  const title = document.createElement("h2");
-  title.textContent = "EtherCAT I/O checklist";
-  const intro = document.createElement("p");
+  const page = window.open("", "_blank");
+  if (!page) {
+    throw new Error("Allow pop-up windows to open the checklist.");
+  }
+  const doc = page.document;
+  doc.open();
+  doc.write(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EtherCAT I/O checklist</title>
+<style>
+  body { font: 14px/1.4 "Segoe UI", system-ui, sans-serif; color: #1c2430; margin: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { margin: 0 0 16px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #d5dde6; font-size: 12px; vertical-align: top; }
+  @media print { body { margin: 12px; } }
+</style>
+</head>
+<body><p>Preparing the checklist…</p></body>
+</html>`);
+  doc.close();
   const rows = [];
   for (const slave of state.slaves) {
     const payload = await api(channelPath(slave.position));
@@ -1085,27 +1103,34 @@ async function printChecklist() {
       });
     }
   }
+  if (page.closed) {
+    return;
+  }
   const done = rows.filter((row) => row.checked === "Yes").length;
+  const title = doc.createElement("h1");
+  title.textContent = "EtherCAT I/O checklist";
+  const intro = doc.createElement("p");
   intro.textContent = `${new Date().toLocaleString()} · ${done} of ${rows.length} checked`;
-  const table = document.createElement("table");
-  const head = document.createElement("tr");
+  const table = doc.createElement("table");
+  const head = doc.createElement("tr");
   for (const name of ["Terminal", "Type", "Channel", "Direction", "Value", "Checked", "Comment"]) {
-    const cell = document.createElement("th");
+    const cell = doc.createElement("th");
     cell.textContent = name;
     head.appendChild(cell);
   }
   table.appendChild(head);
   for (const row of rows) {
-    const line = document.createElement("tr");
+    const line = doc.createElement("tr");
     for (const value of [row.slave, row.type, row.channel, row.direction, row.value, row.checked, row.comment]) {
-      const cell = document.createElement("td");
+      const cell = doc.createElement("td");
       cell.textContent = value;
       line.appendChild(cell);
     }
     table.appendChild(line);
   }
-  report.append(title, intro, table);
-  window.print();
+  doc.body.replaceChildren(title, intro, table);
+  page.focus();
+  page.print();
 }
 
 function toggleLivePlot() {

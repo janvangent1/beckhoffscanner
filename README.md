@@ -6,7 +6,7 @@ The page stays on this computer at [http://127.0.0.1:8765/](http://127.0.0.1:876
 
 ## Two ways to look at a bus
 
-**Direct.** Unplug the CX and plug this PC into the coupler. Scan lists the slaves. Start I/O check makes this PC the master and moves ordinary cards to OP. Outputs stay at 0 until Arm outputs is on. Stop forces them back to 0 and releases the adapter.
+**Direct.** Unplug the CX and plug this PC into the coupler. Scan lists the slaves. Start I/O check makes this PC the master and moves ordinary cards to OP. A slave that stays below SAFEOP is named in the status line and left out, so the modules that did reach SAFEOP can still be checked. Outputs stay at 0 until Arm outputs is on. Stop forces them back to 0 and releases the adapter.
 
 Direct mode needs [Npcap](https://npcap.com/) installed in WinPcap-compatible mode. The app does not ship the driver. If it is missing, the page offers to download the official installer.
 
@@ -23,7 +23,11 @@ The order number decides the function. EL, ED, EP, EPP, EQ, ER, EJ, ES, ELX, and
 - TwinSAFE frames, without forcing safe outputs
 - Couplers, including the ones with built-in I/O
 
-A fully checked module turns green. TwinSAFE cards are yellow. A real fault stays red.
+Channel numbers follow the label on the hardware. Terminals such as the EL1008 and EL2008 count from 1. An EP2308 numbers its sockets 0–7: inputs on 0–3 and outputs on 4–7. An EP2339 or EP2349 counts from 0, and the input and the output of a socket share that number.
+
+The Map tab draws the daisy chain across the width of the window and wraps onto the next row when the window is narrower. The Modules tab lists Beckhoff terminals and boxes, with search by type, housing, and function.
+
+A fully checked module turns green. TwinSAFE cards are yellow. A real fault stays red. Print checklist opens that list in its own window.
 
 ## Run it
 
