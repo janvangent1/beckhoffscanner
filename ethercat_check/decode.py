@@ -1,15 +1,17 @@
 """Decode Beckhoff EtherCAT identity, link state, and process image.
 
 Beckhoff product codes store the order number in the high word (1008 → 0x03F0)
-and a family byte in the low word (0x30 is EL, 0x2C is EK). The cyclic channel
-list is inferred from that number plus the mapped PDO length. Anything that is
-not ordinary digital or analog I/O stays monitor-only.
+and a family byte in the low word (0x30 is EL, 0x2C is EK). The function group
+comes from the module library. Channel counts come from that library, then
+from the order number, then from the mapped PDO length.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+
+from ethercat_check.modules import lookup
 
 BECKHOFF_VENDOR_ID = 2
 
@@ -23,8 +25,6 @@ _FAMILY_BY_CODE = {
     0x27: "EJ",
 }
 
-_IO_FAMILIES = frozenset({"EL", "ES", "EP", "EJ", "EK"})
-
 _STATE_NAMES = {
     0x01: "INIT",
     0x02: "PREOP",
@@ -34,7 +34,10 @@ _STATE_NAMES = {
 }
 
 _TERM_RE = re.compile(r"Term\s+(\d+)\s*\(([^)]+)\)", re.IGNORECASE)
-_TYPE_RE = re.compile(r"\b(AX|EK|EL|EP|ES|EJ)(\d{4})\b", re.IGNORECASE)
+_TYPE_RE = re.compile(
+    r"\b(AX|EKM|ELM|ELX|EPP|EQ|ER|EK|ED|EL|EM|EP|ES|EJ|EC|CU|BK)(\d{4})\b",
+    re.IGNORECASE,
+)
 _DIRECTION_RE = re.compile(r"(?:\.|\^|_)(Input|Output)\s*$", re.IGNORECASE)
 
 
@@ -108,12 +111,11 @@ def decode_identity(
     if vendor_id == BECKHOFF_VENDOR_ID:
         number = (product_code >> 16) & 0xFFFF
         family_byte = (product_code >> 8) & 0xFF
-        if (product_code & 0xFF) == 0x52 and family_byte in _FAMILY_BY_CODE:
-            family = _FAMILY_BY_CODE[family_byte]
-            type_name = f"{family}{number}"
+        if (product_code & 0xFF) == 0x52:
+            family = _FAMILY_BY_CODE.get(family_byte)
+            type_name = f"{family}{number}" if family else f"Beckhoff {number}"
         else:
             type_name = f"Beckhoff {number}"
-            family = None
             number = None
     else:
         type_name = f"0x{vendor_id:08X}/0x{product_code:08X}"
@@ -158,6 +160,15 @@ def decode_status(state_byte: int, link_byte: int) -> SlaveStatus:
     )
 
 
+def attention_class(status: SlaveStatus, running: bool) -> str:
+    """Red for a real fault. Yellow only while an I/O check has not reached OP."""
+    if not status.link_ok or status.error:
+        return "bad"
+    if running and not status.in_op:
+        return "warn"
+    return ""
+
+
 def decode_link_only(link_byte: int) -> tuple[str, bool]:
     return _decode_link(link_byte)
 
@@ -168,26 +179,43 @@ def layout_process(
     output_image: bytes,
 ) -> ProcessLayout:
     """Split PDO bytes into channels. Leftover bytes stay raw and not writable."""
-    io_class = classify(identity.family, identity.number, identity.type_name)
-    hint = channel_hint(identity.number)
+    module = lookup(identity.family, identity.number)
+    io_class = module.kind
+    in_hint = module.inputs if module.inputs is not None else channel_hint(identity.number)
+    out_hint = module.outputs if module.outputs is not None else channel_hint(identity.number)
     channels: list[ChannelSpec] = []
     raw: list[RawChunk] = []
 
     if io_class == "digital_in":
-        _append_digital(channels, raw, "input", input_image, hint, writable=False)
+        _append_digital(channels, raw, "input", input_image, in_hint, writable=False)
         _append_raw(raw, "output", output_image)
     elif io_class == "digital_out":
         _append_raw(raw, "input", input_image)
-        _append_digital(channels, raw, "output", output_image, hint, writable=True)
+        _append_digital(channels, raw, "output", output_image, out_hint, writable=True)
     elif io_class == "digital_both":
-        _append_digital(channels, raw, "input", input_image, hint, writable=False)
-        _append_digital(channels, raw, "output", output_image, hint, writable=True)
+        _append_digital(channels, raw, "input", input_image, in_hint, writable=False)
+        _append_digital(channels, raw, "output", output_image, out_hint, writable=True)
     elif io_class == "analog_in":
-        _append_analog(channels, raw, "input", input_image, hint, writable=False)
+        _append_analog(channels, raw, "input", input_image, in_hint, writable=False)
         _append_raw(raw, "output", output_image)
     elif io_class == "analog_out":
         _append_raw(raw, "input", input_image)
-        _append_analog(channels, raw, "output", output_image, hint, writable=True)
+        _append_analog(channels, raw, "output", output_image, out_hint, writable=True)
+    elif io_class == "analog_both":
+        _append_analog(channels, raw, "input", input_image, in_hint, writable=False)
+        _append_analog(channels, raw, "output", output_image, out_hint, writable=True)
+    elif io_class == "counter":
+        _append_uint32(channels, raw, "input", input_image, in_hint, "Count")
+        _append_raw(raw, "output", output_image)
+    elif io_class == "encoder":
+        _append_uint32(channels, raw, "input", input_image, in_hint, "Position")
+        _append_raw(raw, "output", output_image)
+    elif io_class == "iolink":
+        ports = in_hint if in_hint in (1, 2, 4, 8) else 4
+        _append_iolink(channels, raw, input_image, ports)
+        _append_raw(raw, "output", output_image)
+    elif io_class == "coupler":
+        pass
     else:
         _append_raw(raw, "input", input_image)
         _append_raw(raw, "output", output_image)
@@ -196,43 +224,304 @@ def layout_process(
 
 
 def classify(family: str | None, number: int | None, type_name: str) -> str:
-    """Return safety, drive, an I/O class, or other. other is monitor-only."""
+    """Return the module library kind. Drives and unknown cards stay monitor-only."""
     if family == "AX" or type_name.upper().startswith("AX"):
         return "drive"
-    if family not in _IO_FAMILIES or number is None:
-        return "other"
-    if 1900 <= number <= 1999 or 2900 <= number <= 2999 or 6900 <= number <= 6999:
-        return "safety"
-    if 7000 <= number <= 7999:
-        return "drive"
-    if 1200 <= number <= 1299:
-        return "digital_both"
-    if 1000 <= number <= 1899:
-        return "digital_in"
-    if 2000 <= number <= 2899:
-        return "digital_out"
-    if 3000 <= number <= 3999:
-        return "analog_in"
-    if 4000 <= number <= 4999:
-        return "analog_out"
-    return "other"
+    return lookup(family, number).kind
 
 
 def channel_hint(number: int | None) -> int | None:
     """Channel count encoded in a Beckhoff order number, when the pattern is clear.
 
-    A last digit of 1, 2, 4, or 8 is the channel count (EL1008, EL2004).
-    A number ending in 09 is the 16-channel form (EL1809). Feature codes such
-    as EL1259 do not match and return None, so a large PDO stays raw.
+    The last digit is the count for the common cards: 1, 2, 4 or 8.
+    A 9 is the 16-channel form (EL1809, EL1819) and a 7 is the 32-channel
+    form (EL1417, EL2407). Ribbon cards such as EL1862 are listed separately
+    because their last digit is not the count.
     """
     if number is None:
         return None
-    if number % 100 == 9:
-        return 16
     last = number % 10
     if last in (1, 2, 4, 8):
         return last
+    if last == 9:
+        return 16
+    if last == 7:
+        return 32
     return None
+
+
+def iolink_port_status(value: int) -> str:
+    """Text for one EL6224 / EP6224 port status byte.
+
+    The low nibble is the port mode, plus 0x8 when process data is invalid.
+    The high nibble is a diagnostic code. Beckhoff adds those codes together
+    when several apply, so only an exact code is named.
+    """
+    low = value & 0x0F
+    high = (value >> 4) & 0x0F
+    mode = low & 0x07
+    modes = {
+        0: "disabled",
+        1: "standard input",
+        2: "standard output",
+        3: "IO-Link operate",
+        4: "COMSTOP",
+    }
+    faults = {
+        0x1: "watchdog",
+        0x2: "internal error",
+        0x3: "invalid device ID",
+        0x4: "invalid vendor ID",
+        0x5: "invalid IO-Link version",
+        0x6: "invalid frame capability",
+        0x7: "invalid cycle time",
+        0x8: "invalid input length",
+        0x9: "invalid output length",
+        0xA: "no device",
+        0xB: "PreOP or data-storage error",
+    }
+    parts = [modes.get(mode, f"mode 0x{mode:X}")]
+    if low & 0x08:
+        parts.append("process data invalid")
+    if high in faults:
+        parts.append(faults[high])
+    elif high:
+        parts.append(f"diagnostic 0x{high:X}")
+    return ", ".join(parts)
+
+
+@dataclass(frozen=True)
+class MappedEntry:
+    direction: str
+    index: int
+    subindex: int
+    bit_length: int
+    bit_offset: int
+
+
+@dataclass(frozen=True)
+class FieldView:
+    key: str
+    name: str
+    direction: str
+    kind: str
+    value: object
+
+
+_FSOE_COMMANDS = {
+    0x00: "idle",
+    0x08: "Fail-safe",
+    0x2A: "Reset",
+    0x36: "Process data",
+    0x4E: "Session",
+    0x52: "Parameter",
+    0x64: "Connection",
+}
+
+
+def fsoe_command_name(value: int) -> str:
+    return _FSOE_COMMANDS.get(value, f"0x{value:02X}")
+
+
+def read_bits(image: bytes, bit_offset: int, bit_length: int) -> int:
+    value = 0
+    for bit in range(bit_length):
+        pos = bit_offset + bit
+        byte_index = pos // 8
+        if byte_index >= len(image):
+            break
+        if image[byte_index] & (1 << (pos % 8)):
+            value |= 1 << bit
+    return value
+
+
+def describe_safety(
+    identity: Identity,
+    entries: list[MappedEntry],
+    inputs: bytes,
+    outputs: bytes,
+) -> tuple[list[FieldView], str]:
+    """Name a TwinSAFE process image.
+
+    The cyclic bytes are an FSoE frame. Safe input levels are only meaningful
+    while the command is Process data. CRC words are left out of the list.
+    """
+    if entries:
+        return _describe_mapped_safety(identity, entries, inputs, outputs)
+    return _describe_el1918_frame(identity, inputs, outputs)
+
+
+def _describe_el1918_frame(
+    identity: Identity,
+    inputs: bytes,
+    outputs: bytes = b"",
+) -> tuple[list[FieldView], str]:
+    """12-byte EL1918 frame: command, 7-byte safe image, CRC, connection id."""
+    if identity.number != 1918 or len(inputs) != 12 or inputs[0] not in _FSOE_COMMANDS or inputs[0] == 0:
+        return [], ""
+    command = inputs[0]
+    views = [
+        FieldView("fsoe-cmd", "FSoE command", "input", "text", fsoe_command_name(command)),
+        FieldView(
+            "fsoe-conn",
+            "Connection ID",
+            "input",
+            "text",
+            str(int.from_bytes(inputs[10:12], "little")),
+        ),
+    ]
+    if command == 0x36:
+        views.extend(_safe_input_views(inputs[1], inputs[2]))
+    else:
+        views.append(
+            FieldView(
+                "safe-inputs",
+                "Safe inputs",
+                "input",
+                "text",
+                f"not valid while the connection is {fsoe_command_name(command)}",
+            )
+        )
+    if outputs and not any(outputs):
+        views.append(FieldView("safe-ack", "Error acknowledge", "output", "text", "idle"))
+    return views, _safety_note(identity, command)
+
+
+def _describe_mapped_safety(
+    identity: Identity,
+    entries: list[MappedEntry],
+    inputs: bytes,
+    outputs: bytes,
+) -> tuple[list[FieldView], str]:
+    command = _input_command(entries, inputs)
+    safe_data = [entry for entry in entries if entry.direction == "input" and _is_safe_data(entry)]
+    data_ids = {id(entry) for entry in safe_data}
+    expand = identity.number == 1918 and command == 0x36 and len(safe_data) >= 2
+    views: list[FieldView] = []
+    data_done = False
+    for entry in entries:
+        if entry.index == 0 or entry.bit_length <= 0 or _is_crc(entry):
+            continue
+        if id(entry) in data_ids and identity.number == 1918:
+            if not data_done:
+                data_done = True
+                if expand:
+                    byte0 = read_bits(inputs, safe_data[0].bit_offset, 8)
+                    byte1 = read_bits(inputs, safe_data[1].bit_offset, 8)
+                    views.extend(_safe_input_views(byte0, byte1))
+                else:
+                    state = fsoe_command_name(command) if command is not None else "this state"
+                    views.append(
+                        FieldView(
+                            "safe-inputs",
+                            "Safe inputs",
+                            "input",
+                            "text",
+                            f"not valid while the connection is {state}",
+                        )
+                    )
+            continue
+        image = inputs if entry.direction == "input" else outputs
+        value = read_bits(image, entry.bit_offset, entry.bit_length)
+        if entry.bit_length == 1:
+            kind = "bool"
+            shown: object = bool(value)
+        elif _is_command(entry):
+            kind = "text"
+            shown = fsoe_command_name(value)
+        elif _is_conn_id(entry):
+            kind = "text"
+            shown = str(value)
+        else:
+            kind = "text"
+            shown = f"0x{value:X}"
+        views.append(
+            FieldView(
+                f"{entry.direction}-{entry.index:04X}-{entry.subindex:02X}-{entry.bit_offset}",
+                _entry_name(entry),
+                entry.direction,
+                kind,
+                shown,
+            )
+        )
+    if not views:
+        return [], ""
+    return views, _safety_note(identity, command)
+
+
+def _safe_input_views(byte0: int, byte1: int) -> list[FieldView]:
+    packed = byte0 | (byte1 << 8)
+    views: list[FieldView] = []
+    for module in range(8):
+        shift = module * 2
+        number = module + 1
+        views.append(FieldView(f"safe-in-{number}", f"Input {number}", "input", "bool", bool(packed & (1 << shift))))
+        views.append(
+            FieldView(
+                f"safe-fault-{number}",
+                f"Input {number} fault",
+                "input",
+                "bool",
+                bool(packed & (1 << (shift + 1))),
+            )
+        )
+    return views
+
+
+def _input_command(entries: list[MappedEntry], inputs: bytes) -> int | None:
+    for entry in entries:
+        if entry.direction == "input" and _is_command(entry):
+            return read_bits(inputs, entry.bit_offset, 8)
+    return None
+
+
+def _is_command(entry: MappedEntry) -> bool:
+    return _fsoe_header(entry) and entry.bit_length == 8 and entry.subindex == 1
+
+
+def _is_conn_id(entry: MappedEntry) -> bool:
+    return _fsoe_header(entry) and entry.bit_length == 16 and entry.subindex == 2
+
+
+def _is_crc(entry: MappedEntry) -> bool:
+    return _fsoe_header(entry) and entry.bit_length == 16 and entry.subindex >= 3
+
+
+def _is_safe_data(entry: MappedEntry) -> bool:
+    return (
+        entry.bit_length == 8
+        and (entry.index & 0xF) == 1
+        and 0x6000 <= entry.index <= 0x70F0
+    )
+
+
+def _fsoe_header(entry: MappedEntry) -> bool:
+    return (entry.index & 0xF) == 0 and 0x6000 <= entry.index <= 0x70F0
+
+
+def _entry_name(entry: MappedEntry) -> str:
+    if _is_command(entry):
+        return "FSoE command"
+    if _is_conn_id(entry):
+        return "Connection ID"
+    if _is_safe_data(entry):
+        return f"Safe data {entry.subindex}"
+    if entry.bit_length == 1:
+        return f"0x{entry.index:04X}:{entry.subindex:02X}"
+    return f"0x{entry.index:04X}:{entry.subindex:02X}"
+
+
+def _safety_note(identity: Identity, command: int | None) -> str:
+    if identity.number == 1918 and command == 0x36:
+        return "TwinSAFE inputs. A fault lamp is a module error for that input."
+    if identity.number == 1918 and command is not None:
+        return (
+            f"TwinSAFE inputs. The connection is in {fsoe_command_name(command)}, "
+            "so the safe input levels are not in this data."
+        )
+    if command not in (None, 0x36):
+        return f"TwinSAFE connection is in {fsoe_command_name(command)}."
+    return "TwinSAFE process data."
 
 
 def terminal_allows_output(identity: Identity, kind: str) -> bool:
@@ -240,7 +529,7 @@ def terminal_allows_output(identity: Identity, kind: str) -> bool:
     io_class = classify(identity.family, identity.number, identity.type_name)
     if io_class in ("digital_out", "digital_both"):
         return kind == "bool"
-    if io_class == "analog_out":
+    if io_class in ("analog_out", "analog_both"):
         return kind == "int16"
     return False
 
@@ -355,6 +644,14 @@ def set_bit(data: bytearray, index: int, value: bool) -> None:
         data[index // 8] &= ~mask & 0xFF
 
 
+def get_uint32(data: bytes, channel: int) -> int:
+    start = channel * 4
+    chunk = data[start : start + 4]
+    if len(chunk) != 4:
+        raise IndexError(channel)
+    return int.from_bytes(chunk, "little")
+
+
 def get_int16(data: bytes, channel: int) -> int:
     start = channel * 2
     chunk = data[start : start + 2]
@@ -461,6 +758,76 @@ def _append_analog(
         raw.append(RawChunk(direction=direction, hex=extra.hex()))
 
 
+def _append_iolink(
+    channels: list[ChannelSpec],
+    raw: list[RawChunk],
+    image: bytes,
+    ports: int,
+) -> None:
+    """IO-Link master inputs: 2 device bits, then one status byte per port.
+
+    Device diag is the first mapped bit and device state is the second.
+    Port process data, when a device is configured, follows that header.
+    EL6224 uses 4 ports. An 8-port master uses the same header plus 8 bytes.
+    """
+    width = 2 + ports
+    if len(image) < width:
+        _append_raw(raw, "input", image)
+        return
+    channels.append(
+        ChannelSpec("iolink-diag", "Device event", "input", "bool", 0, False)
+    )
+    channels.append(
+        ChannelSpec("iolink-lost", "Communication lost", "input", "bool", 1, False)
+    )
+    for port in range(ports):
+        channels.append(
+            ChannelSpec(
+                f"iolink-port-{port + 1}",
+                f"Port {port + 1}",
+                "input",
+                "iolink",
+                2 + port,
+                False,
+            )
+        )
+    if len(image) > width:
+        raw.append(RawChunk("input", image[width:].hex()))
+
+
+def _append_uint32(
+    channels: list[ChannelSpec],
+    raw: list[RawChunk],
+    direction: str,
+    image: bytes,
+    hint: int | None,
+    label: str,
+) -> None:
+    available = len(image) // 4
+    if available == 0:
+        _append_raw(raw, direction, image)
+        return
+    count = min(hint if hint is not None else available, available)
+    if hint is None and available > 8:
+        _append_raw(raw, direction, image)
+        return
+    prefix = "in" if direction == "input" else "out"
+    for index in range(count):
+        channels.append(
+            ChannelSpec(
+                key=f"{prefix}-u32-{index}",
+                name=f"{label} {index + 1}",
+                direction=direction,
+                kind="uint32",
+                index=index,
+                writable=False,
+            )
+        )
+    extra = image[count * 4 :]
+    if extra:
+        raw.append(RawChunk(direction=direction, hex=extra.hex()))
+
+
 def _append_raw(raw: list[RawChunk], direction: str, image: bytes) -> None:
     if image:
         raw.append(RawChunk(direction=direction, hex=image.hex()))
@@ -471,7 +838,7 @@ def _split_digital(image: bytes, hint: int | None) -> tuple[int, bytes]:
     if capacity == 0:
         return 0, b""
     if hint is None:
-        if capacity <= 16:
+        if capacity <= 32:
             return capacity, b""
         return 0, image
     count = min(hint, capacity)
@@ -484,7 +851,7 @@ def _split_analog(image: bytes, hint: int | None) -> tuple[int, bytes]:
     if words == 0:
         return 0, image
     if hint is None:
-        if words <= 8 and len(image) % 2 == 0:
+        if words <= 16 and len(image) % 2 == 0:
             return words, b""
         return 0, image
     count = min(hint, words)

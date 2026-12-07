@@ -10,13 +10,20 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 
+from ethercat_check.modules import lookup
 from ethercat_check.decode import (
     Identity,
+    MappedEntry,
     SlaveStatus,
+    attention_class,
+    classify,
     decode_identity,
     decode_status,
+    describe_safety,
     get_bit,
     get_int16,
+    get_uint32,
+    iolink_port_status,
     layout_process,
     set_bit,
     set_int16,
@@ -33,6 +40,7 @@ class _Slave:
     address: int
     identity: Identity
     status: SlaveStatus
+    pdo_map: list[MappedEntry] | None = None
 
 
 class DirectBus:
@@ -127,17 +135,16 @@ class DirectBus:
             if self._phase != "scanned" or self._master is None:
                 raise DirectError("Scan the adapter first.")
             master = self._master
+            _acknowledge_errors(master)
             try:
                 master.config_map()
             except Exception as exc:
                 raise DirectError(f"Could not map process data: {exc}") from exc
             self._zero_outputs()
-            try:
-                reached = master.state_check(_safeop(master), 50_000)
-            except Exception as exc:
-                raise DirectError(f"SAFEOP check failed: {exc}") from exc
-            if int(reached) not in {_safeop(master), _op(master)}:
-                raise DirectError("Not all slaves reached SAFEOP.")
+            if not _reached(master, _safeop(master)):
+                _acknowledge_errors(master)
+                if not _reached(master, _safeop(master)):
+                    raise DirectError("Not all slaves reached SAFEOP.")
 
         self._stop.clear()
         self._thread = threading.Thread(target=self._cycle, name="ethercat-cycle", daemon=True)
@@ -147,11 +154,15 @@ class DirectBus:
                 master = self._master
                 if master is None:
                     raise DirectError("The adapter was closed.")
+                for _ in range(10):
+                    master.send_processdata()
+                    master.receive_processdata(2_000)
                 master.state = _op(master)
                 master.write_state()
             if not self._wait_for_op(master):
+                detail = self._op_failure(master)
                 self.stop()
-                raise DirectError("Not all slaves reached OP. The adapter has been released.")
+                raise DirectError(detail)
         except DirectError:
             raise
         except Exception as exc:
@@ -201,7 +212,7 @@ class DirectBus:
             if self._phase == "idle" or self._master is None:
                 return []
             self._refresh_states()
-            return [_row(slave) for slave in self._slaves]
+            return [_row(slave, self._phase) for slave in self._slaves]
 
     def channels(self, position: int) -> dict[str, object]:
         with self._lock:
@@ -217,24 +228,82 @@ class DirectBus:
                 outputs = b""
             phase = self._phase
             armed = self.armed
+            if (
+                slave.pdo_map is None
+                and classify(slave.identity.family, slave.identity.number, slave.identity.type_name) == "safety"
+            ):
+                slave.pdo_map = _read_pdo_map(device)
+            pdo_map = slave.pdo_map or []
         layout = layout_process(slave.identity, inputs, outputs)
+        if layout.io_class == "safety":
+            views, safety_note = describe_safety(slave.identity, pdo_map, inputs, outputs)
+            if views:
+                note = safety_note
+                if phase != "running":
+                    note = f"Start the I/O check to read and write process data. {note}"
+                return {
+                    "position": slave.position,
+                    "name": slave.identity.display_name,
+                    "type_name": slave.identity.type_name,
+                    "writes_open": False,
+                    "write_block_reason": "TwinSAFE outputs are not forced from this page.",
+                    "note": note,
+                    "channels": [
+                        {
+                            "key": view.key,
+                            "name": view.name,
+                            "direction": view.direction,
+                            "kind": view.kind,
+                            "symtype": "BOOL" if view.kind == "bool" else "status",
+                            "writable": False,
+                            "enabled": False,
+                            "value": view.value,
+                        }
+                        for view in views
+                    ],
+                    "raw": [],
+                }
+        module = lookup(slave.identity.family, slave.identity.number)
         note = ""
-        if phase != "running":
+        if module.kind == "coupler":
+            note = module.note
+        elif phase != "running":
             note = "Start the I/O check to read and write process data."
+        if module.note and module.kind != "coupler":
+            note = f"{note} {module.note}".strip()
+        if layout.io_class == "iolink":
+            detail = (
+                "IO-Link master. These rows are the port status, not the sensor values. "
+                "A disabled port has no IO-Link device configured."
+            )
+            note = f"{note} {detail}".strip()
         channels: list[dict[str, object]] = []
         for channel in layout.channels:
             image = inputs if channel.direction == "input" else outputs
             if channel.kind == "bool":
                 value: object = get_bit(image, channel.index) if image else False
+            elif channel.kind == "iolink":
+                if channel.index < len(image):
+                    value = iolink_port_status(image[channel.index])
+                else:
+                    value = "—"
+            elif channel.kind == "uint32":
+                value = get_uint32(image, channel.index) if len(image) >= (channel.index + 1) * 4 else 0
             else:
                 value = get_int16(image, channel.index)
+            symtype = {
+                "bool": "BOOL",
+                "int16": "INT",
+                "uint32": "UDINT",
+                "iolink": "status",
+            }.get(channel.kind, "")
             channels.append(
                 {
                     "key": channel.key,
                     "name": channel.name,
                     "direction": channel.direction,
                     "kind": channel.kind,
-                    "symtype": "BOOL" if channel.kind == "bool" else "INT",
+                    "symtype": symtype,
                     "writable": channel.writable,
                     "enabled": channel.writable and phase == "running" and armed,
                     "value": value,
@@ -295,17 +364,65 @@ class DirectBus:
                 return
 
     def _wait_for_op(self, master: object) -> bool:
-        op_state = _op(master)
+        """Wait until the I/O cards are in OP without freezing the process-data cycle.
+
+        state_check holds the interpreter for its whole timeout, so the cycle
+        cannot run and the slaves drop back out of OP. read_state is a short
+        register read and leaves the cycle free between polls.
+        """
         for _ in range(40):
             if self._stop.is_set():
                 return False
-            try:
-                current = int(master.state_check(op_state, 50_000))
-            except Exception:
+            with self._lock:
+                if self._master is None:
+                    return False
+                try:
+                    master.read_state()
+                except Exception:
+                    return False
+                if self._required_in_op(master):
+                    return True
+                _nudge_toward_op(master, self._slaves)
+            if self._stop.wait(0.05):
                 return False
-            if current == op_state:
-                return True
         return False
+
+    def _required_in_op(self, master: object) -> bool:
+        pysoem = _load_pysoem()
+        op = int(pysoem.OP_STATE)
+        error = int(pysoem.STATE_ERROR)
+        for index, device in enumerate(master.slaves):
+            if index >= len(self._slaves) or not _requires_op(self._slaves[index].identity):
+                continue
+            state = int(device.state)
+            if (state & 0x0F) != op or state & error:
+                return False
+        return True
+
+    def _op_failure(self, master: object) -> str:
+        pysoem = _load_pysoem()
+        op = int(pysoem.OP_STATE)
+        error = int(pysoem.STATE_ERROR)
+        missed: list[str] = []
+        try:
+            master.read_state()
+        except Exception:
+            return "Not all slaves reached OP. The adapter has been released."
+        for index, device in enumerate(master.slaves):
+            if index >= len(self._slaves) or not _requires_op(self._slaves[index].identity):
+                continue
+            state = int(device.state)
+            if (state & 0x0F) == op and not (state & error):
+                continue
+            code = int(getattr(device, "al_status", 0))
+            try:
+                reason = pysoem.al_status_code_to_string(code)
+            except Exception:
+                reason = f"0x{code:04X}"
+            missed.append(f"{self._slaves[index].identity.type_name} ({reason})")
+        if not missed:
+            return "Not all slaves reached OP. The adapter has been released."
+        return "These cards did not reach OP: " + ", ".join(missed) + ". The adapter has been released."
 
     def _slave(self, position: int) -> _Slave:
         for slave in self._slaves:
@@ -316,6 +433,10 @@ class DirectBus:
     def _refresh_states(self) -> None:
         master = self._master
         if master is None:
+            return
+        try:
+            master.read_state()
+        except Exception:
             return
         for slave in self._slaves:
             try:
@@ -336,6 +457,8 @@ class DirectBus:
                     link_ok=True,
                     in_op=status.in_op,
                 )
+        if self._phase == "running":
+            _nudge_toward_op(master, self._slaves)
 
     def _zero_outputs(self) -> None:
         if self._master is not None:
@@ -363,6 +486,10 @@ def _load_pysoem() -> object:
 
 
 def _read_scan(master: object) -> list[_Slave]:
+    try:
+        master.read_state()
+    except Exception:
+        pass
     slaves: list[_Slave] = []
     for position, device in enumerate(master.slaves):
         vendor = int(getattr(device, "man", 0))
@@ -386,6 +513,36 @@ def _read_scan(master: object) -> list[_Slave]:
             _Slave(position=position, address=address, identity=identity, status=status)
         )
     return slaves
+
+
+def _read_pdo_map(device: object) -> list[MappedEntry]:
+    """Read the active PDO assignment. An empty list means the map was unavailable."""
+    entries: list[MappedEntry] = []
+    for direction, assign in (("output", 0x1C12), ("input", 0x1C13)):
+        try:
+            count = int(device.sdo_read(assign, 0, 1)[0])
+        except Exception:
+            continue
+        bit_offset = 0
+        for slot in range(1, min(count, 32) + 1):
+            try:
+                pdo = int.from_bytes(device.sdo_read(assign, slot, 2)[:2], "little")
+                mapped = int(device.sdo_read(pdo, 0, 1)[0])
+            except Exception:
+                continue
+            for item in range(1, min(mapped, 64) + 1):
+                try:
+                    raw = device.sdo_read(pdo, item, 4)
+                except Exception:
+                    continue
+                mapping = int.from_bytes(raw[:4], "little")
+                bit_length = mapping & 0xFF
+                subindex = (mapping >> 8) & 0xFF
+                index = (mapping >> 16) & 0xFFFF
+                if bit_length and index:
+                    entries.append(MappedEntry(direction, index, subindex, bit_length, bit_offset))
+                bit_offset += bit_length
+    return entries
 
 
 def _serial(device: object) -> int:
@@ -413,20 +570,17 @@ def _device_name(device: object) -> str:
     return current
 
 
-def _row(slave: _Slave) -> dict[str, object]:
+def _row(slave: _Slave, phase: str) -> dict[str, object]:
     status = slave.status
-    if not status.link_ok or status.error:
-        row_class = "bad"
-    elif not status.in_op:
-        row_class = "warn"
-    else:
-        row_class = ""
+    row_class = attention_class(status, phase == "running")
     identity = slave.identity
+    module = lookup(identity.family, identity.number)
     return {
         "position": slave.position,
         "address": slave.address,
         "name": identity.display_name,
         "type": identity.type_name,
+        "group": module.group,
         "vendor_id": f"0x{identity.vendor_id:08X}",
         "product_code": f"0x{identity.product_code:08X}",
         "revision": f"0x{identity.revision:08X}",
@@ -469,6 +623,66 @@ def _open_failure(exc: Exception) -> str:
             f"mode. ({text})"
         )
     return f"Could not open the adapter. ({text})"
+
+
+def _requires_op(identity: Identity) -> bool:
+    """Safety and IO-Link cards can stay below OP. The other cards cannot."""
+    kind = classify(identity.family, identity.number, identity.type_name)
+    return kind not in {"safety", "iolink", "drive"}
+
+
+def _acknowledge_errors(master: object) -> None:
+    pysoem = _load_pysoem()
+    error = int(pysoem.STATE_ERROR)
+    try:
+        master.read_state()
+    except Exception:
+        return
+    for device in master.slaves:
+        state = int(getattr(device, "state", 0))
+        if not (state & error):
+            continue
+        device.state = (state & 0x0F) | int(pysoem.STATE_ACK)
+        try:
+            device.write_state()
+        except Exception:
+            continue
+
+
+def _reached(master: object, state: int) -> bool:
+    try:
+        return int(master.state_check(state, 50_000)) in {state, _op(master)}
+    except Exception:
+        return False
+
+
+def _nudge_toward_op(master: object, slaves: list[_Slave]) -> None:
+    """Request the next EtherCAT state. A slave cannot jump straight to OP."""
+    pysoem = _load_pysoem()
+    error = int(pysoem.STATE_ERROR)
+    preop = int(pysoem.PREOP_STATE)
+    safeop = int(pysoem.SAFEOP_STATE)
+    op = int(pysoem.OP_STATE)
+    for index, device in enumerate(master.slaves):
+        if index >= len(slaves) or not _requires_op(slaves[index].identity):
+            continue
+        state = int(getattr(device, "state", 0))
+        level = state & 0x0F
+        if level == op and not (state & error):
+            continue
+        if state & error:
+            request = level | int(pysoem.STATE_ACK)
+        elif level < preop:
+            request = preop
+        elif level < safeop:
+            request = safeop
+        else:
+            request = op
+        device.state = request
+        try:
+            device.write_state()
+        except Exception:
+            continue
 
 
 def _init(master: object) -> int:

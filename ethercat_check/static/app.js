@@ -1,5 +1,7 @@
 "use strict";
 
+const TRACE_WINDOW_MS = 10000;
+
 const state = {
   mode: "direct",
   preview: false,
@@ -14,6 +16,8 @@ const state = {
   recording: false,
   log: [],
   checks: loadChecks(),
+  channelKeys: {},
+  keySignature: "",
   watched: null,
 };
 
@@ -98,12 +102,20 @@ function renderMap() {
     },
   ];
   for (const slave of state.slaves) {
+    const kind = mapKind(slave);
+    const sameName = !slave.name || slave.name === slave.type;
     nodes.push({
-      kind: mapKind(slave),
+      kind,
       title: slave.type || slave.name || "Slave",
-      subtitle: slave.name || "",
+      subtitle: slave.group
+        || (kind === "coupler" && sameName
+          ? "coupler"
+          : kind === "safety" && sameName
+            ? "safety"
+            : (slave.name || "")),
       detail: [slave.state, slave.link].filter(Boolean).join(" · "),
       position: slave.position,
+      done: moduleChecked(slave.position),
     });
   }
   const perRow = 5;
@@ -139,8 +151,22 @@ function renderMap() {
   }
 }
 
+function isSafety(slave) {
+  const match = String(slave.type || "").match(/(\d{4})/);
+  if (!match) {
+    return false;
+  }
+  const number = Number(match[1]);
+  return (number >= 1900 && number <= 1999)
+    || (number >= 2900 && number <= 2999)
+    || (number >= 6900 && number <= 6999);
+}
+
 function mapKind(slave) {
   const type = String(slave.type || "");
+  if (isSafety(slave)) {
+    return "safety";
+  }
   if (type.startsWith("EK")) {
     return "coupler";
   }
@@ -154,6 +180,9 @@ function mapNode(node) {
   const card = document.createElement("button");
   card.type = "button";
   card.className = `map-node ${node.kind}`;
+  if (node.done) {
+    card.classList.add("done");
+  }
   if (node.position !== null && node.position === state.selected) {
     card.classList.add("selected");
   }
@@ -496,6 +525,7 @@ async function refreshSlaves() {
       clearChannels();
     }
     renderSlaves();
+    rememberChannelKeys().catch(() => {});
     return;
   }
   const active = state.mode === "ads"
@@ -515,6 +545,7 @@ async function refreshSlaves() {
     clearChannels();
   }
   renderSlaves();
+  rememberChannelKeys().catch(() => {});
 }
 
 function renderSlaves() {
@@ -522,8 +553,15 @@ function renderSlaves() {
   emptyNote.hidden = state.slaves.length > 0;
   for (const slave of state.slaves) {
     const row = document.createElement("tr");
-    if (slave.row_class) {
-      row.classList.add(slave.row_class);
+    const tone = displayClass(slave);
+    if (tone === "bad") {
+      row.classList.add("bad");
+    } else if (moduleChecked(slave.position)) {
+      row.classList.add("done");
+    } else if (isSafety(slave)) {
+      row.classList.add("safety");
+    } else if (tone) {
+      row.classList.add(tone);
     }
     if (slave.position === state.selected) {
       row.classList.add("selected");
@@ -539,6 +577,7 @@ function renderSlaves() {
     appendCell(row, slave.address);
     appendCell(row, slave.name);
     appendCell(row, slave.type);
+    appendCell(row, slave.group || "");
     appendCell(row, slave.serial);
     const stateCell = document.createElement("td");
     stateCell.textContent = slave.state;
@@ -584,6 +623,7 @@ function renderChannels(payload) {
     name: payload.name || "",
     type: payload.type_name || "",
   };
+  state.channelKeys[payload.position] = (payload.channels || []).map((channel) => channel.key);
   const signature = (payload.channels || []).map((channel) => `${channel.key}:${channel.kind}`).join("|")
     + (payload.raw || []).map((chunk) => chunk.direction + chunk.hex).join("|");
   if (signature === state.signature) {
@@ -757,6 +797,61 @@ function saveCheck(position, key, patch) {
   const current = state.checks[id] || { checked: false, comment: "" };
   state.checks[id] = { ...current, ...patch };
   localStorage.setItem("ethercat-check-io", JSON.stringify(state.checks));
+  renderSlaves();
+}
+
+function displayClass(slave) {
+  // Direct scan stores the requested state. Its acknowledge bit uses the same
+  // flag as an error, so a healthy PREOP card was painted red.
+  if (
+    slave.row_class === "bad"
+    && slave.state === "PREOP"
+    && slave.error === "error"
+    && slave.link === "n/a"
+  ) {
+    return "";
+  }
+  return slave.row_class || "";
+}
+
+function moduleChecked(position) {
+  const keys = state.channelKeys[position];
+  if (!keys || !keys.length) {
+    return false;
+  }
+  return keys.every((key) => {
+    const saved = state.checks[ioKey(position, key)];
+    return Boolean(saved && saved.checked);
+  });
+}
+
+async function rememberChannelKeys() {
+  const signature = channelKeySignature();
+  if (!state.slaves.length || signature === state.keySignature) {
+    return;
+  }
+  state.keySignature = signature;
+  const found = {};
+  await Promise.all(state.slaves.map(async (slave) => {
+    try {
+      const payload = await api(channelPath(slave.position));
+      found[slave.position] = (payload.channels || []).map((channel) => channel.key);
+    } catch {
+      found[slave.position] = [];
+    }
+  }));
+  if (channelKeySignature() !== signature) {
+    return;
+  }
+  state.channelKeys = found;
+  renderSlaves();
+}
+
+function channelKeySignature() {
+  const phase = state.directStatus ? state.directStatus.phase : "";
+  const mode = state.preview ? "preview" : state.mode;
+  const slaves = state.slaves.map((slave) => `${slave.position}:${slave.type}`).join(",");
+  return `${mode}:${phase}:${slaves}`;
 }
 
 function noteSample(channel) {
@@ -907,7 +1002,7 @@ function recordTrace(channel) {
   const series = state.traces[channel.key] || [];
   state.traces[channel.key] = series;
   series.push({ t: now, v: value });
-  const cutoff = now - 60000;
+  const cutoff = now - TRACE_WINDOW_MS;
   while (series.length > 1 && series[0].t < cutoff) {
     series.shift();
   }
@@ -934,8 +1029,7 @@ function drawTrace(key, kind, series) {
   ctx.fillStyle = "#f4f7fa";
   ctx.fillRect(0, 0, width, height);
   const now = Date.now();
-  const elapsed = Math.max(now - series[0].t, 1);
-  const span = Math.min(60000, elapsed);
+  const span = TRACE_WINDOW_MS;
   const start = now - span;
   const dataLow = kind === "bool" ? 0 : Math.min(...series.map((point) => point.v));
   const dataHigh = kind === "bool" ? 1 : Math.max(...series.map((point) => point.v));

@@ -13,6 +13,7 @@ import re
 import threading
 from dataclasses import dataclass
 
+from ethercat_check.modules import lookup
 from ethercat_check.decode import (
     ChannelSpec,
     Identity,
@@ -553,11 +554,13 @@ def _row(slave: _Slave) -> dict[str, object]:
     else:
         row_class = ""
     identity = slave.identity
+    module = lookup(identity.family, identity.number)
     return {
         "position": slave.position,
         "address": slave.address,
         "name": identity.display_name,
         "type": identity.type_name,
+        "group": module.group,
         "vendor_id": f"0x{identity.vendor_id:08X}",
         "product_code": f"0x{identity.product_code:08X}",
         "revision": f"0x{identity.revision:08X}",

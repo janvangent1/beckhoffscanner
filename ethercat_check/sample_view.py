@@ -5,6 +5,8 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass, field
 
+from ethercat_check.modules import lookup_name
+
 
 class SampleError(Exception):
     """The preview cannot apply that change."""
@@ -171,6 +173,7 @@ class SampleView:
                     "address": slave.address,
                     "name": slave.name,
                     "type": slave.type_name,
+                    "group": lookup_name(slave.type_name).group,
                     "vendor_id": "0x00000002",
                     "product_code": "",
                     "revision": "",

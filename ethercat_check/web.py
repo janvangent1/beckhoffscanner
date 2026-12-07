@@ -30,6 +30,7 @@ _COLUMNS = [
     "address",
     "name",
     "type",
+    "group",
     "vendor_id",
     "product_code",
     "revision",

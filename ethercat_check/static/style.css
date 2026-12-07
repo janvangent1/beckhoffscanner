@@ -6,6 +6,7 @@
   --panel: #f4f7fa;
   --bad: #fde8e8;
   --warn: #fff6e0;
+  --done: #e3f6ea;
   --ok: #1b7f4a;
   --accent: #0b5cab;
   --danger: #9d1c2b;
@@ -93,10 +94,13 @@ button.map-node { font: inherit; color: inherit; cursor: pointer; }
 .map-node span { font-size: 12px; color: var(--muted); }
 .map-node.master { background: var(--accent); color: #fff; border-color: var(--accent); }
 .map-node.master span { color: #d6e6f8; }
-.map-node.coupler { background: #9d1c2b; color: #fff; border-color: #7a1018; }
-.map-node.coupler span { color: #f6d5d8; }
+.map-node.coupler { background: #243140; color: #fff; border-color: #1a2533; }
+.map-node.coupler span { color: #c5d0dc; }
 .map-node.junction { background: #6a4b00; color: #fff; border-color: #4e3700; }
 .map-node.junction span { color: #f3e6c4; }
+.map-node.safety { background: #f5d000; color: #3a2e00; border-color: #c4a200; }
+.map-node.safety span { color: #5c4a00; }
+.map-node.done { background: var(--done); border-color: var(--ok); }
 .map-node.selected { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .help { max-width: 78rem; margin-bottom: 12px; }
@@ -197,10 +201,14 @@ button.armed {
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(320px, 0.9fr);
+  grid-template-columns: max-content minmax(320px, 1fr);
   gap: 20px;
   align-items: start;
 }
+
+.table-wrap { width: max-content; max-width: 100%; }
+.table-wrap table { width: max-content; }
+.table-wrap th, .table-wrap td { white-space: nowrap; }
 
 .toolbar {
   display: flex;
@@ -222,6 +230,14 @@ table {
   border-collapse: collapse;
 }
 
+.table-wrap th:nth-child(1),
+.table-wrap td:nth-child(1),
+.table-wrap th:nth-child(2),
+.table-wrap td:nth-child(2) {
+  width: 1%;
+  white-space: nowrap;
+}
+
 th, td {
   text-align: left;
   padding: 6px 8px;
@@ -234,7 +250,9 @@ th { font-size: 12px; color: var(--muted); font-weight: 650; }
 tbody tr { cursor: pointer; }
 tbody tr.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
 tbody tr.warn td { background: var(--warn); }
+tbody tr.safety td { background: #ffe56a; }
 tbody tr.bad td { background: var(--bad); }
+tbody tr.done td { background: var(--done); }
 
 .state-op { color: var(--ok); font-weight: 650; }
 
@@ -333,6 +351,7 @@ tbody tr.bad td { background: var(--bad); }
 
 @media (max-width: 960px) {
   .workspace { grid-template-columns: 1fr; }
+  .table-wrap, .table-wrap table { width: 100%; }
   input:not([type="checkbox"]), select { min-width: 0; width: 100%; }
   label:not(.check-io) { flex: 1 1 100%; }
 }

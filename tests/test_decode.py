@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import unittest
 
+from ethercat_check.modules import lookup
 from ethercat_check.decode import (
     assign_symbols,
+    attention_class,
     channel_hint,
     classify,
+    MappedEntry,
     decode_identity,
     decode_status,
+    describe_safety,
+    fsoe_command_name,
     get_bit,
+    iolink_port_status,
     get_int16,
+    get_uint32,
     layout_process,
     parse_io_symbol,
     set_bit,
@@ -81,6 +88,18 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(status.state, "PREOP")
         self.assertFalse(status.in_op)
 
+    def test_scan_preop_is_not_painted_as_a_fault(self) -> None:
+        status = decode_status(0x02, 0x00)
+        self.assertEqual(attention_class(status, running=False), "")
+
+    def test_io_check_still_warns_when_a_slave_stays_in_preop(self) -> None:
+        status = decode_status(0x02, 0x00)
+        self.assertEqual(attention_class(status, running=True), "warn")
+
+    def test_a_real_error_stays_red(self) -> None:
+        status = decode_status(0x12, 0x00)
+        self.assertEqual(attention_class(status, running=False), "bad")
+
 
 class LayoutTests(unittest.TestCase):
     def test_el1008_eight_input_bits(self) -> None:
@@ -145,8 +164,72 @@ class LayoutTests(unittest.TestCase):
         self.assertFalse(any(channel.writable for channel in layout.channels))
         self.assertEqual(layout.raw[0].hex, "0a0b")
 
+    def test_el6224_default_image_is_port_status(self) -> None:
+        identity = _identity(0x18503052)
+        self.assertEqual(identity.type_name, "EL6224")
+        layout = layout_process(identity, bytes(6), b"")
+        self.assertEqual(layout.io_class, "iolink")
+        self.assertEqual(
+            [channel.name for channel in layout.channels],
+            ["Device event", "Communication lost", "Port 1", "Port 2", "Port 3", "Port 4"],
+        )
+        self.assertEqual(layout.raw, [])
+        self.assertFalse(any(channel.writable for channel in layout.channels))
+        self.assertEqual(iolink_port_status(0x00), "disabled")
+        self.assertEqual(iolink_port_status(0x03), "IO-Link operate")
+        self.assertEqual(iolink_port_status(0x0B), "IO-Link operate, process data invalid")
+        self.assertEqual(iolink_port_status(0xA0), "disabled, no device")
+
+    def test_el6224_device_data_stays_raw_after_the_status(self) -> None:
+        identity = _identity(0x18503052)
+        layout = layout_process(identity, bytes(6) + b"\x11\x22", b"")
+        self.assertEqual(len(layout.channels), 6)
+        self.assertEqual(layout.raw[0].hex, "1122")
+
+    def test_el1918_session_frame_does_not_invent_inputs(self) -> None:
+        identity = _identity(0x077E3052)
+        self.assertEqual(identity.type_name, "EL1918")
+        frame = bytes.fromhex("4e99ad120000000000000117")
+        views, note = describe_safety(identity, [], frame, bytes(8))
+        self.assertEqual(fsoe_command_name(0x4E), "Session")
+        shown = {view.name: view.value for view in views}
+        self.assertEqual(shown["FSoE command"], "Session")
+        self.assertEqual(shown["Connection ID"], "5889")
+        self.assertIn("not valid", shown["Safe inputs"])
+        self.assertEqual(shown["Error acknowledge"], "idle")
+        self.assertNotIn("Input 1", shown)
+        self.assertIn("Session", note)
+
+    def test_el1918_process_data_splits_inputs_and_faults(self) -> None:
+        identity = _identity(0x077E3052)
+        entries = [
+            MappedEntry("input", 0x6000, 1, 8, 0),
+            MappedEntry("input", 0x6001, 1, 8, 8),
+            MappedEntry("input", 0x6001, 2, 8, 16),
+            MappedEntry("input", 0x6000, 3, 16, 24),
+            MappedEntry("input", 0x6000, 2, 16, 40),
+        ]
+        image = bytes(12)
+        image = bytearray(image)
+        image[0] = 0x36
+        image[1] = 0x01
+        views, note = describe_safety(identity, entries, bytes(image), b"")
+        shown = {view.name: view.value for view in views}
+        self.assertEqual(shown["FSoE command"], "Process data")
+        self.assertIs(shown["Input 1"], True)
+        self.assertIs(shown["Input 1 fault"], False)
+        self.assertIs(shown["Input 5"], False)
+        self.assertNotIn("CRC", shown)
+        self.assertIn("fault lamp", note)
+
+    def test_short_iolink_image_stays_raw(self) -> None:
+        identity = _identity(0x18503052)
+        layout = layout_process(identity, bytes(4), b"")
+        self.assertEqual(layout.channels, [])
+        self.assertEqual(layout.raw[0].hex, "00000000")
+
     def test_unknown_large_pdo_stays_raw(self) -> None:
-        self.assertIsNone(channel_hint(1259))
+        self.assertEqual(channel_hint(1259), 16)
         identity = _identity(0x04EB3052, "EL1259")
         layout = layout_process(identity, bytes(32), bytes(16))
         self.assertEqual(layout.channels, [])
@@ -162,11 +245,144 @@ class LayoutTests(unittest.TestCase):
         self.assertFalse(get_bit(data, 0))
         self.assertTrue(get_bit(data, 8))
 
+    def test_ep2308_is_four_inputs_and_four_outputs(self) -> None:
+        identity = _identity(0x09044052, "EP2308-0001")
+        self.assertEqual(identity.type_name, "EP2308")
+        self.assertEqual(identity.display_name, "EP2308-0001")
+        layout = layout_process(identity, bytes([0b0000_0101]), bytes([0b0000_1000]))
+        self.assertEqual(layout.io_class, "digital_both")
+        inputs = [channel for channel in layout.channels if channel.direction == "input"]
+        outputs = [channel for channel in layout.channels if channel.direction == "output"]
+        self.assertEqual([channel.name for channel in inputs], ["Input 1", "Input 2", "Input 3", "Input 4"])
+        self.assertEqual([channel.name for channel in outputs], ["Output 1", "Output 2", "Output 3", "Output 4"])
+        self.assertTrue(all(not channel.writable for channel in inputs))
+        self.assertTrue(all(channel.writable for channel in outputs))
+        self.assertEqual(layout.raw, [])
+        self.assertTrue(get_bit(bytes([0b0000_0101]), 0))
+        self.assertTrue(terminal_allows_output(identity, "bool"))
+
+    def test_beckhoff_series(self) -> None:
+        cases = [
+            ("EL", 1008, "digital_in", "Digital input"),
+            ("EL", 1252, "digital_in", "Digital input"),
+            ("EL", 1502, "counter", "Counter"),
+            ("EL", 1814, "digital_in", "Digital input"),
+            ("EL", 1859, "digital_both", "8 in + 8 out"),
+            ("EL", 2008, "digital_out", "Digital output"),
+            ("EL", 2502, "analog_out", "Signal output"),
+            ("EL", 2904, "safety", "TwinSAFE"),
+            ("EL", 3062, "analog_in", "Analog input"),
+            ("EL", 4004, "analog_out", "Analog output"),
+            ("EL", 4374, "analog_both", "2 analog in + 2 analog out"),
+            ("EL", 5001, "encoder", "Position"),
+            ("EL", 6001, "communication", "Communication"),
+            ("EL", 6224, "iolink", "IO-Link"),
+            ("EL", 1904, "safety", "TwinSAFE"),
+            ("EL", 7201, "drive", "Motion"),
+            ("EL", 9011, "system", "System"),
+            ("EK", 1100, "coupler", "Coupler"),
+            ("EK", 1122, "coupler", "Coupler"),
+            ("EK", 1814, "digital_both", "4 in + 4 out"),
+            ("EK", 1818, "digital_both", "8 in + 4 out"),
+            ("EP", 2308, "digital_both", "4 in + 4 out"),
+            ("EP", 2316, "digital_both", "8 in + 8 out"),
+            ("EP", 2338, "digital_both", "8 in or out"),
+            ("EP", 2339, "digital_both", "16 in or out"),
+            ("ELM", 3704, "analog_in", "Analog input"),
+            ("ELX", 1054, "digital_in", "Digital input"),
+            ("ED", 6224, "iolink", "IO-Link"),
+            ("EP", 1008, "digital_in", "Digital input"),
+            ("EPP", 1008, "digital_in", "Digital input"),
+            ("EQ", 2008, "digital_out", "Digital output"),
+            ("ER", 3064, "analog_in", "Analog input"),
+            ("EJ", 4004, "analog_out", "Analog output"),
+            ("ES", 1008, "digital_in", "Digital input"),
+            ("ELM", 3144, "analog_in", "Analog input"),
+            ("EL", 1417, "digital_in", "Digital input"),
+            ("EL", 1862, "digital_in", "Digital input"),
+            ("EL", 2872, "digital_out", "Digital output"),
+            ("EL", 1502, "counter", "Counter"),
+            ("EL", 5101, "encoder", "Position"),
+        ]
+        for family, number, kind, group in cases:
+            module = lookup(family, number)
+            self.assertEqual(module.kind, kind, f"{family}{number}")
+            self.assertEqual(module.group, group, f"{family}{number}")
+
+    def test_dense_digital_cards_use_the_whole_image(self) -> None:
+        wide = _identity(0x05893052)
+        self.assertEqual(wide.type_name, "EL1417")
+        layout = layout_process(wide, bytes(4), b"")
+        self.assertEqual(len(layout.channels), 32)
+        self.assertEqual(layout.raw, [])
+
+        ribbon = _identity(0x07463052)
+        self.assertEqual(ribbon.type_name, "EL1862")
+        layout = layout_process(ribbon, bytes(2), b"")
+        self.assertEqual(len(layout.channels), 16)
+
+        outputs = _identity(0x0B383052)
+        self.assertEqual(outputs.type_name, "EL2872")
+        layout = layout_process(outputs, b"", bytes(2))
+        self.assertEqual(len(layout.channels), 16)
+        self.assertTrue(all(channel.writable for channel in layout.channels))
+
+    def test_counter_and_encoder_and_setpoint_are_values(self) -> None:
+        counter = _identity(0x05DE3052)
+        self.assertEqual(counter.type_name, "EL1502")
+        counts = (1).to_bytes(4, "little") + (2).to_bytes(4, "little")
+        layout = layout_process(counter, counts, b"")
+        self.assertEqual([channel.name for channel in layout.channels], ["Count 1", "Count 2"])
+        self.assertEqual(get_uint32(counts, 1), 2)
+        self.assertFalse(any(channel.writable for channel in layout.channels))
+
+        encoder = _identity(0x13ED3052)
+        self.assertEqual(encoder.type_name, "EL5101")
+        layout = layout_process(encoder, (500).to_bytes(4, "little") + b"\x11\x22", b"")
+        self.assertEqual([channel.name for channel in layout.channels], ["Position 1"])
+        self.assertEqual(layout.raw[0].hex, "1122")
+
+        setpoint = _identity(0x09C63052)
+        self.assertEqual(setpoint.type_name, "EL2502")
+        layout = layout_process(setpoint, b"", bytes(4))
+        self.assertEqual(layout.io_class, "analog_out")
+        self.assertEqual(len(layout.channels), 2)
+        self.assertTrue(all(channel.writable and channel.kind == "int16" for channel in layout.channels))
+
+    def test_eight_port_iolink_master(self) -> None:
+        identity = _identity(0x18543052)
+        self.assertEqual(identity.type_name, "EL6228")
+        layout = layout_process(identity, bytes(10), b"")
+        self.assertEqual(layout.io_class, "iolink")
+        self.assertEqual(
+            [channel.name for channel in layout.channels],
+            ["Device event", "Communication lost", "Port 1", "Port 2", "Port 3", "Port 4", "Port 5", "Port 6", "Port 7", "Port 8"],
+        )
+
+    def test_unknown_housing_still_follows_the_order_number(self) -> None:
+        identity = _identity(0x03F0AB52)
+        self.assertIsNone(identity.family)
+        self.assertEqual(identity.number, 1008)
+        self.assertEqual(classify(identity.family, identity.number, identity.type_name), "digital_in")
+        layout = layout_process(identity, bytes([0x01]), b"")
+        self.assertEqual(len(layout.channels), 8)
+
+    def test_el1859_splits_eight_and_eight(self) -> None:
+        identity = _identity(0x07433052)
+        self.assertEqual(identity.type_name, "EL1859")
+        layout = layout_process(identity, bytes([0xFF]), bytes([0x00]))
+        self.assertEqual(layout.io_class, "digital_both")
+        self.assertEqual(sum(channel.direction == "input" for channel in layout.channels), 8)
+        self.assertEqual(sum(channel.direction == "output" for channel in layout.channels), 8)
+
     def test_coupler_has_no_channels(self) -> None:
         identity = _identity(0x044C2C52)
-        layout = layout_process(identity, b"", b"")
+        self.assertEqual(classify(identity.family, identity.number, identity.type_name), "coupler")
+        layout = layout_process(identity, b"\x00\x00", b"\xff")
+        self.assertEqual(layout.io_class, "coupler")
         self.assertEqual(layout.channels, [])
         self.assertEqual(layout.raw, [])
+        self.assertFalse(terminal_allows_output(identity, "bool"))
 
 
 class SymbolTests(unittest.TestCase):
