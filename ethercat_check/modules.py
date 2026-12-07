@@ -37,6 +37,7 @@ class Module:
     outputs: int | None = None
     note: str = ""
     output_bit: int = 0
+    input_number: int = 1
     output_number: int = 1
     input_connector: int | None = None
     output_connector: int | None = None
@@ -57,6 +58,7 @@ def _combi(
     configurable: bool = False,
     coupler: bool = False,
     output_bit: int = 0,
+    input_number: int = 1,
     output_number: int = 1,
     input_connector: int | None = None,
     output_connector: int | None = None,
@@ -67,9 +69,16 @@ def _combi(
             f"Combined input and output card. Each of the {inputs} channels "
             "can be an input or an output."
         )
-        if output_number != 1:
-            last = output_number + outputs - 1
-            note += f" Outputs are channels {output_number}-{last}."
+        if input_number != 1 or output_number != 1:
+            in_last = input_number + inputs - 1
+            out_last = output_number + outputs - 1
+            if input_number == output_number:
+                note += f" Numbered {input_number}-{in_last} on the module."
+            else:
+                note += (
+                    f" Inputs are {input_number}-{in_last}."
+                    f" Outputs are {output_number}-{out_last}."
+                )
     elif coupler and output_number != 1:
         last = output_number + outputs - 1
         group = f"{inputs} in + outputs {output_number}-{last}"
@@ -111,6 +120,7 @@ def _combi(
         outputs,
         note,
         output_bit,
+        input_number,
         output_number,
         input_connector,
         output_connector,
@@ -141,8 +151,8 @@ _LISTED: tuple[_Listed, ...] = (
     _combi(2318, 4, 4, frozenset({"EP", "EPP"}), output_bit=4, output_number=5, input_connector=0, output_connector=4),
     _combi(2328, 4, 4, frozenset({"EP", "EPP"}), output_bit=4, output_number=5, input_connector=0, output_connector=4),
     _combi(2338, 8, 8, frozenset({"EP", "EPP"}), configurable=True, output_number=9),
-    _combi(2339, 16, 16, frozenset({"EP", "EPP"}), configurable=True, output_number=17),
-    _combi(2349, 16, 16, frozenset({"EP", "EPP"}), configurable=True, output_number=17),
+    _combi(2339, 16, 16, frozenset({"EP", "EPP"}), configurable=True, input_number=0, output_number=0, input_connector=0, output_connector=0),
+    _combi(2349, 16, 16, frozenset({"EP", "EPP"}), configurable=True, input_number=0, output_number=0, input_connector=0, output_connector=0),
     _combi(1814, 4, 4, frozenset({"EK"}), coupler=True, output_number=5),
     _combi(1818, 8, 4, frozenset({"EK"}), coupler=True, output_number=9),
     _combi(1828, 4, 8, frozenset({"EK"}), coupler=True, output_number=5),
@@ -171,6 +181,7 @@ def lookup(family: str | None, number: int | None) -> Module:
             listed.outputs,
             listed.note,
             listed.output_bit,
+            listed.input_number,
             listed.output_number,
             listed.input_connector,
             listed.output_connector,

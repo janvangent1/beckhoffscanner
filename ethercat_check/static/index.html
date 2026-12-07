@@ -6,7 +6,7 @@
   <title>EtherCAT check</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="/static/favicon.png">
-  <link rel="stylesheet" href="/static/style.css?v=18">
+  <link rel="stylesheet" href="/static/style.css?v=20">
 </head>
 <body>
   <header>
@@ -21,6 +21,7 @@
     <button type="button" id="tab-direct" class="tab active" role="tab" aria-selected="true">Direct (this PC)</button>
     <button type="button" id="tab-ads" class="tab" role="tab" aria-selected="false">Live (ADS)</button>
     <button type="button" id="tab-map" class="tab" role="tab" aria-selected="false">Map</button>
+    <button type="button" id="tab-modules" class="tab" role="tab" aria-selected="false">Modules</button>
   </div>
 
   <section id="panel-ads" class="panel" hidden>
@@ -79,7 +80,40 @@
     <p id="map-empty" class="muted">Scan the bus to draw the layout.</p>
   </section>
 
-  <div class="workspace">
+  <section id="panel-modules" class="panel catalog" hidden>
+    <p class="help">Beckhoff EtherCAT terminals and boxes from the tabular product overview. Function is how this page treats the module when it appears on a bus.</p>
+    <div class="fields">
+      <label class="grow">Search <input id="module-search" autocomplete="off" spellcheck="false" placeholder="EL1008, EP2308, coupler…"></label>
+      <label>Housing
+        <select id="module-housing">
+          <option value="">All</option>
+          <option value="EtherCAT terminal">Terminals</option>
+          <option value="EtherCAT box">Boxes</option>
+        </select>
+      </label>
+      <label>Function
+        <select id="module-group">
+          <option value="">All</option>
+        </select>
+      </label>
+    </div>
+    <p id="module-count" class="status"></p>
+    <div class="catalog-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Type</th>
+            <th>Function</th>
+            <th>Signal</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody id="module-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="workspace" id="workspace">
     <section class="table-wrap">
       <div class="toolbar">
         <h2 id="table-title">Slaves</h2>
@@ -120,6 +154,6 @@
 
   <section id="report" class="report"></section>
 
-  <script src="/static/app.js?v=22"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>

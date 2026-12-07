@@ -41,6 +41,7 @@ class _Slave:
     identity: Identity
     status: SlaveStatus
     pdo_map: list[MappedEntry] | None = None
+    skip: bool = False
 
 
 class DirectBus:
@@ -58,6 +59,7 @@ class DirectBus:
         self.error = ""
         self._last_wkc = 0
         self._wkc_note = ""
+        self._skip_note = ""
 
     def library_error(self) -> str:
         try:
@@ -130,6 +132,7 @@ class DirectBus:
             self.adapter = adapter
             self.error = ""
             self._wkc_note = ""
+            self._skip_note = ""
 
     def start(self) -> None:
         with self._lock:
@@ -143,10 +146,7 @@ class DirectBus:
                 raise DirectError(f"Could not map process data: {exc}") from exc
             _attach_pdo_maps(master, self._slaves)
             self._zero_outputs()
-            if not _reached(master, _safeop(master)):
-                _acknowledge_errors(master)
-                if not _reached(master, _safeop(master)):
-                    raise DirectError("Not all slaves reached SAFEOP.")
+            self._skip_note = _settle_safeop(master, self._slaves)
 
         self._stop.clear()
         self._thread = threading.Thread(target=self._cycle, name="ethercat-cycle", daemon=True)
@@ -159,8 +159,7 @@ class DirectBus:
                 for _ in range(10):
                     master.send_processdata()
                     master.receive_processdata(2_000)
-                master.state = _op(master)
-                master.write_state()
+                _request_op(master, self._slaves)
             if not self._wait_for_op(master):
                 detail = self._op_failure(master)
                 self.stop()
@@ -196,6 +195,7 @@ class DirectBus:
             self._phase = "idle"
             self.armed = False
             self._wkc_note = ""
+            self._skip_note = ""
             if master is None:
                 return
             try:
@@ -266,6 +266,8 @@ class DirectBus:
         note = ""
         if module.kind == "coupler":
             note = module.note
+        elif slave.skip:
+            note = _left_out_message([_slave_label(slave)])
         elif phase != "running":
             note = "Start the I/O check to read and write process data."
         if module.note and module.kind != "coupler":
@@ -304,7 +306,7 @@ class DirectBus:
                     "kind": channel.kind,
                     "symtype": symtype,
                     "writable": channel.writable,
-                    "enabled": channel.writable and phase == "running" and armed,
+                    "enabled": channel.writable and phase == "running" and armed and not slave.skip,
                     "value": value,
                 }
             )
@@ -312,8 +314,12 @@ class DirectBus:
             "position": slave.position,
             "name": slave.identity.display_name,
             "type_name": slave.identity.type_name,
-            "writes_open": phase == "running" and armed,
-            "write_block_reason": "" if phase == "running" and armed else _direct_block_reason(phase, armed),
+            "writes_open": phase == "running" and armed and not slave.skip,
+            "write_block_reason": (
+                _left_out_message([_slave_label(slave)])
+                if slave.skip
+                else "" if phase == "running" and armed else _direct_block_reason(phase, armed)
+            ),
             "note": note,
             "channels": channels,
             "raw": [{"direction": chunk.direction, "hex": chunk.hex} for chunk in layout.raw],
@@ -326,6 +332,8 @@ class DirectBus:
             if not self.armed:
                 raise DirectError("Outputs are not armed.")
             slave = self._slave(position)
+            if slave.skip:
+                raise DirectError(_left_out_message([_slave_label(slave)]))
             device = self._master.slaves[position]
             output = bytearray(device.output)
             layout = layout_process(
@@ -359,7 +367,7 @@ class DirectBus:
                     master.send_processdata()
                     self._last_wkc = int(master.receive_processdata(10_000))
                     expected = int(getattr(master, "expected_wkc", self._last_wkc))
-                    self._wkc_note = "" if self._last_wkc == expected else "Working counter mismatch."
+                    self._wkc_note = _cycle_note(self._last_wkc, expected, self._skip_note)
                 except Exception as exc:
                     self.error = f"Process-data cycle stopped: {exc}"
                     self._stop.set()
@@ -396,7 +404,7 @@ class DirectBus:
         op = int(pysoem.OP_STATE)
         error = int(pysoem.STATE_ERROR)
         for index, device in enumerate(master.slaves):
-            if index >= len(self._slaves) or not _requires_op(self._slaves[index].identity):
+            if index >= len(self._slaves) or self._slaves[index].skip or not _requires_op(self._slaves[index].identity):
                 continue
             state = int(device.state)
             if (state & 0x0F) != op or state & error:
@@ -413,7 +421,7 @@ class DirectBus:
         except Exception:
             return "Not all slaves reached OP. The adapter has been released."
         for index, device in enumerate(master.slaves):
-            if index >= len(self._slaves) or not _requires_op(self._slaves[index].identity):
+            if index >= len(self._slaves) or self._slaves[index].skip or not _requires_op(self._slaves[index].identity):
                 continue
             state = int(device.state)
             if (state & 0x0F) == op and not (state & error):
@@ -641,6 +649,90 @@ def _open_failure(exc: Exception) -> str:
     return f"Could not open the adapter. ({text})"
 
 
+def _settle_safeop(master: object, slaves: list[_Slave]) -> str:
+    """Request SAFEOP, then leave any slave that cannot get there out of the check.
+
+    One third-party device stuck in PREOP must not stop the Beckhoff cards
+    that did reach SAFEOP. Returns the status note, or raises when nobody
+    reached SAFEOP.
+    """
+    _request_safeop(master)
+    _acknowledge_errors(master)
+    _request_safeop(master)
+    try:
+        master.read_state()
+    except Exception:
+        pass
+    pysoem = _load_pysoem()
+    safeop = int(pysoem.SAFEOP_STATE)
+    op = int(pysoem.OP_STATE)
+    error = int(pysoem.STATE_ERROR)
+    ready = 0
+    skipped: list[str] = []
+    for index, device in enumerate(master.slaves):
+        state = int(getattr(device, "state", 0))
+        ok = _state_is_safeop(state, safeop, op, error)
+        if index < len(slaves):
+            slaves[index].skip = not ok
+        if ok:
+            ready += 1
+        elif index < len(slaves):
+            skipped.append(_slave_label(slaves[index]))
+    if ready == 0:
+        raise DirectError(_left_out_message(skipped, none_ready=True))
+    return _left_out_message(skipped)
+
+
+def _request_safeop(master: object) -> None:
+    master.state = _safeop(master)
+    try:
+        master.write_state()
+        master.state_check(_safeop(master), 300_000)
+    except Exception:
+        return
+
+
+def _request_op(master: object, slaves: list[_Slave]) -> None:
+    """Ask only the slaves that reached SAFEOP to enter OP."""
+    op = _op(master)
+    for index, device in enumerate(master.slaves):
+        if index < len(slaves) and slaves[index].skip:
+            continue
+        device.state = op
+        try:
+            device.write_state()
+        except Exception:
+            continue
+
+
+def _state_is_safeop(state: int, safeop: int, op: int, error: int) -> bool:
+    level = state & 0x0F
+    return level in {safeop, op} and not (state & error)
+
+
+def _slave_label(slave: _Slave) -> str:
+    return slave.identity.display_name or slave.identity.type_name or f"slave {slave.position}"
+
+
+def _left_out_message(names: list[str], none_ready: bool = False) -> str:
+    if not names:
+        return ""
+    listed = ", ".join(names)
+    if none_ready:
+        return f"No module reached SAFEOP. {listed} stayed below SAFEOP."
+    if len(names) == 1:
+        return f"{listed} stayed below SAFEOP and is left out of the I/O check."
+    return f"{listed} stayed below SAFEOP and are left out of the I/O check."
+
+
+def _cycle_note(actual: int, expected: int, skip_note: str) -> str:
+    if skip_note:
+        return skip_note
+    if actual != expected:
+        return "Working counter mismatch."
+    return ""
+
+
 def _requires_op(identity: Identity) -> bool:
     """Safety and IO-Link cards can stay below OP. The other cards cannot."""
     kind = classify(identity.family, identity.number, identity.type_name)
@@ -665,13 +757,6 @@ def _acknowledge_errors(master: object) -> None:
             continue
 
 
-def _reached(master: object, state: int) -> bool:
-    try:
-        return int(master.state_check(state, 50_000)) in {state, _op(master)}
-    except Exception:
-        return False
-
-
 def _nudge_toward_op(master: object, slaves: list[_Slave]) -> None:
     """Request the next EtherCAT state. A slave cannot jump straight to OP."""
     pysoem = _load_pysoem()
@@ -680,7 +765,7 @@ def _nudge_toward_op(master: object, slaves: list[_Slave]) -> None:
     safeop = int(pysoem.SAFEOP_STATE)
     op = int(pysoem.OP_STATE)
     for index, device in enumerate(master.slaves):
-        if index >= len(slaves) or not _requires_op(slaves[index].identity):
+        if index >= len(slaves) or slaves[index].skip or not _requires_op(slaves[index].identity):
             continue
         state = int(getattr(device, "state", 0))
         level = state & 0x0F

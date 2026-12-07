@@ -275,13 +275,19 @@ class LayoutTests(unittest.TestCase):
             (_identity(0x07242C52, "EK1828"), [f"Output {number}" for number in range(5, 13)], list(range(8))),
             (_identity(0x090C4052, "EP2316"), [f"Output {number}" for number in range(9, 17)], list(range(8))),
             (_identity(0x09224052, "EP2338"), [f"Output {number}" for number in range(9, 17)], list(range(8))),
-            (_identity(0x09234052, "EP2339"), [f"Output {number}" for number in range(17, 33)], list(range(16))),
+            (_identity(0x09234052, "EP2339"), [f"Output {number} · connector {number}" for number in range(16)], list(range(16))),
         )
         for identity, names, indexes in cases:
             layout = layout_process(identity, bytes(4), bytes(4))
             outputs = [channel for channel in layout.channels if channel.direction == "output"]
             self.assertEqual([channel.name for channel in outputs], names, identity.type_name)
             self.assertEqual([channel.index for channel in outputs], indexes, identity.type_name)
+            if identity.type_name == "EP2339":
+                inputs = [channel for channel in layout.channels if channel.direction == "input"]
+                self.assertEqual(
+                    [channel.name for channel in inputs],
+                    [f"Input {number} · connector {number}" for number in range(16)],
+                )
 
     def test_pdo_map_places_outputs_after_a_gap(self) -> None:
         identity = _identity(0x07D43052, "EL2004")

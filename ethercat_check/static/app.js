@@ -16,6 +16,7 @@ const state = {
   recording: false,
   log: [],
   checks: loadChecks(),
+  modules: null,
   channelKeys: {},
   keySignature: "",
   watched: null,
@@ -32,6 +33,10 @@ const channelTitle = document.getElementById("channel-title");
 document.getElementById("tab-ads").addEventListener("click", () => setMode("ads"));
 document.getElementById("tab-direct").addEventListener("click", () => setMode("direct"));
 document.getElementById("tab-map").addEventListener("click", () => showMap());
+document.getElementById("tab-modules").addEventListener("click", () => showCatalog());
+document.getElementById("module-search").addEventListener("input", renderCatalog);
+document.getElementById("module-housing").addEventListener("change", renderCatalog);
+document.getElementById("module-group").addEventListener("change", renderCatalog);
 document.getElementById("ads-connect").addEventListener("click", () => connectAds().catch(showError));
 document.getElementById("ads-disconnect").addEventListener("click", () => post("/api/ads/disconnect").then(applyStatus).catch(showError));
 document.getElementById("preview").addEventListener("click", () => togglePreview().catch(showError));
@@ -67,7 +72,7 @@ setInterval(() => refreshSlaves().catch(showError), 1000);
 setInterval(() => refreshChannels().catch(showError), 250);
 
 function selectTab(activeId) {
-  for (const id of ["tab-direct", "tab-ads", "tab-map"]) {
+  for (const id of ["tab-direct", "tab-ads", "tab-map", "tab-modules"]) {
     const tab = document.getElementById(id);
     const on = id === activeId;
     tab.classList.toggle("active", on);
@@ -79,8 +84,84 @@ function showMap() {
   document.getElementById("panel-ads").hidden = true;
   document.getElementById("panel-direct").hidden = true;
   document.getElementById("panel-map").hidden = false;
+  document.getElementById("panel-modules").hidden = true;
+  document.getElementById("workspace").hidden = false;
   selectTab("tab-map");
   renderMap();
+}
+
+function showCatalog() {
+  document.getElementById("panel-ads").hidden = true;
+  document.getElementById("panel-direct").hidden = true;
+  document.getElementById("panel-map").hidden = true;
+  document.getElementById("panel-modules").hidden = false;
+  document.getElementById("workspace").hidden = true;
+  selectTab("tab-modules");
+  loadCatalog().catch(showError);
+}
+
+async function loadCatalog() {
+  if (state.modules) {
+    renderCatalog();
+    return;
+  }
+  const response = await fetch("/static/module_catalog.json", { headers: { Accept: "application/json" } });
+  if (!response.ok) {
+    throw new Error("The module list could not be loaded.");
+  }
+  state.modules = await response.json();
+  const groups = [...new Set(state.modules.map((item) => item.group || item.section).filter(Boolean))].sort();
+  const select = document.getElementById("module-group");
+  for (const group of groups) {
+    const option = document.createElement("option");
+    option.value = group;
+    option.textContent = group;
+    select.appendChild(option);
+  }
+  renderCatalog();
+}
+
+function renderCatalog() {
+  const body = document.getElementById("module-rows");
+  const count = document.getElementById("module-count");
+  if (!body || !state.modules) {
+    return;
+  }
+  const query = document.getElementById("module-search").value.trim().toLowerCase();
+  const housing = document.getElementById("module-housing").value;
+  const group = document.getElementById("module-group").value;
+  const shown = state.modules.filter((item) => {
+    const functionName = item.group || item.section || "";
+    if (housing && item.housing !== housing) {
+      return false;
+    }
+    if (group && functionName !== group) {
+      return false;
+    }
+    if (!query) {
+      return true;
+    }
+    const haystack = [item.order, functionName, item.signal, item.detail, item.section, item.note, item.housing]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(query);
+  });
+  body.replaceChildren();
+  for (const item of shown) {
+    const row = document.createElement("tr");
+    appendCell(row, item.order);
+    appendCell(row, item.group || item.section || "");
+    const signal = document.createElement("td");
+    signal.className = "signal";
+    signal.textContent = item.signal || "";
+    row.appendChild(signal);
+    const detail = document.createElement("td");
+    detail.className = "detail";
+    detail.textContent = item.detail || item.note || "";
+    row.appendChild(detail);
+    body.appendChild(row);
+  }
+  count.textContent = `${shown.length} of ${state.modules.length} modules`;
 }
 
 function renderMap() {
@@ -119,19 +200,24 @@ function renderMap() {
       done: moduleChecked(slave.position),
     });
   }
-  const perRow = 5;
+  const perRow = cardsPerRow(map.clientWidth, nodes.length);
+  const slot = `calc((100% - ${(perRow - 1) * 28}px) / ${perRow})`;
   for (let start = 0; start < nodes.length; start += perRow) {
     const rowIndex = start / perRow;
     const chunk = nodes.slice(start, start + perRow);
     const display = rowIndex % 2 === 1 ? chunk.slice().reverse() : chunk;
+    const continues = start + perRow < nodes.length;
     const line = document.createElement("div");
-    line.className = `map-line ${rowIndex % 2 === 1 ? "drop-left" : "drop-right"}`;
-    const widest = Math.min(perRow, nodes.length);
-    line.style.width = `${widest * 128 + Math.max(0, widest - 1) * 28}px`;
+    // A short last row has no drop of its own. An even row is read left to
+    // right, so that last module stays on the left, where the row above
+    // handed the cable down. drop-right would pin it to the far end.
+    line.className = "map-line";
+    if (continues) {
+      line.classList.add(rowIndex % 2 === 1 ? "drop-left" : "drop-right");
+    }
     const row = document.createElement("div");
     row.className = "map-row";
     if (rowIndex % 2 === 1) {
-      row.style.width = "100%";
       row.style.justifyContent = "flex-end";
     }
     display.forEach((node, index) => {
@@ -140,10 +226,13 @@ function renderMap() {
         link.className = "map-link";
         row.appendChild(link);
       }
-      row.appendChild(mapNode(node));
+      const card = mapNode(node);
+      card.style.flex = `0 0 ${slot}`;
+      card.style.width = slot;
+      row.appendChild(card);
     });
     line.appendChild(row);
-    if (start + perRow < nodes.length) {
+    if (continues) {
       const down = document.createElement("div");
       down.className = "map-down";
       line.appendChild(down);
@@ -151,6 +240,23 @@ function renderMap() {
     map.appendChild(line);
   }
 }
+
+function cardsPerRow(width, count) {
+  const minCard = 128;
+  const link = 28;
+  if (!width || count <= 1) {
+    return Math.max(1, count);
+  }
+  const fit = Math.floor((width + link) / (minCard + link));
+  return Math.max(1, Math.min(count, fit));
+}
+
+window.addEventListener("resize", () => {
+  const panel = document.getElementById("panel-map");
+  if (panel && !panel.hidden) {
+    renderMap();
+  }
+});
 
 function isSafety(slave) {
   const match = String(slave.type || "").match(/(\d{4})/);
@@ -221,6 +327,8 @@ function setMode(mode) {
   document.getElementById("panel-ads").hidden = mode !== "ads";
   document.getElementById("panel-direct").hidden = mode !== "direct";
   document.getElementById("panel-map").hidden = true;
+  document.getElementById("panel-modules").hidden = true;
+  document.getElementById("workspace").hidden = false;
   selectTab(mode === "ads" ? "tab-ads" : "tab-direct");
   document.getElementById("export-xlsx").href = `/api/export.xlsx?mode=${mode}`;
   document.getElementById("export-csv").href = `/api/export.csv?mode=${mode}`;

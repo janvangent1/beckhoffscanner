@@ -201,6 +201,7 @@ def layout_process(
             input_image,
             in_hint,
             writable=False,
+            first_number=module.input_number,
             connector=module.input_connector,
         )
         _append_digital(
@@ -261,7 +262,7 @@ def _overlay_mapped_bits(
         entries,
         "input",
         module.inputs if module.inputs is not None else in_hint,
-        1,
+        module.input_number,
         module.input_connector,
         writable=False,
     )
