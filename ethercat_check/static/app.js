@@ -289,8 +289,10 @@ async function showModule(item) {
   figures.replaceChildren();
   points.replaceChildren();
   source.replaceChildren();
+  document.getElementById("module-schematic-title").hidden = true;
+  document.getElementById("module-connection-title").hidden = true;
   const note = document.getElementById("module-detail-note");
-  note.textContent = "Loading the connection diagram from Beckhoff…";
+  note.textContent = "Loading the electrical schematic from Beckhoff…";
   const token = ++state.moduleToken;
   let sheet;
   try {
@@ -299,21 +301,25 @@ async function showModule(item) {
     if (token !== state.moduleToken) {
       return;
     }
-    note.textContent = "The connection diagram could not be loaded.";
+    note.textContent = "The electrical schematic could not be loaded.";
     return;
   }
   if (token !== state.moduleToken) {
     return;
   }
   note.textContent = sheet.note || "";
-  for (const url of sheet.figures || []) {
-    const diagram = document.createElement("img");
-    diagram.src = url;
-    diagram.alt = `${item.order} connection diagram`;
-    diagram.referrerPolicy = "no-referrer";
-    figures.appendChild(diagram);
-  }
+  const diagrams = sheet.figures || [];
+  document.getElementById("module-schematic-title").hidden = diagrams.length === 0;
+  const overlay = sheet.overlay;
+  diagrams.forEach((url, index) => {
+    if (index === 0 && overlay && overlay.html && overlay.width && overlay.height) {
+      figures.appendChild(schematicStage(item.order, url, overlay));
+      return;
+    }
+    figures.appendChild(schematicImage(item.order, url));
+  });
   if (sheet.points && sheet.points.length) {
+    document.getElementById("module-connection-title").hidden = false;
     const head = document.createElement("tr");
     for (const label of ["Name", "No.", "Description"]) {
       const cell = document.createElement("th");
@@ -419,6 +425,45 @@ function renderMap() {
   }
 }
 
+function schematicImage(order, url) {
+  const diagram = document.createElement("img");
+  diagram.src = url;
+  diagram.alt = `${order} electrical schematic`;
+  diagram.referrerPolicy = "no-referrer";
+  return diagram;
+}
+
+function schematicStage(order, url, overlay) {
+  const stage = document.createElement("div");
+  stage.className = "schematic";
+  stage.dataset.width = String(overlay.width);
+  const diagram = schematicImage(order, url);
+  const marks = document.createElement("div");
+  marks.className = "schematic-marks";
+  marks.style.width = `${overlay.width}px`;
+  marks.style.height = `${overlay.height}px`;
+  marks.innerHTML = overlay.html;
+  stage.append(diagram, marks);
+  diagram.addEventListener("load", () => fitSchematic(stage));
+  return stage;
+}
+
+function fitSchematic(stage) {
+  const diagram = stage.querySelector("img");
+  const marks = stage.querySelector(".schematic-marks");
+  const width = Number(stage.dataset.width);
+  if (!diagram || !marks || !width || !diagram.clientWidth) {
+    return;
+  }
+  marks.style.transform = `scale(${diagram.clientWidth / width})`;
+}
+
+function fitSchematics() {
+  for (const stage of document.querySelectorAll(".schematic")) {
+    fitSchematic(stage);
+  }
+}
+
 function cardsPerRow(width, count) {
   const minCard = 128;
   const link = 28;
@@ -430,6 +475,7 @@ function cardsPerRow(width, count) {
 }
 
 window.addEventListener("resize", () => {
+  fitSchematics();
   const panel = document.getElementById("panel-map");
   if (panel && !panel.hidden) {
     renderMap();

@@ -25,7 +25,7 @@ The order number decides the function. EL, ED, EP, EPP, EQ, ER, EJ, ES, ELX, and
 
 Channel numbers follow the label on the hardware. Terminals such as the EL1008 and EL2008 count from 1. An EP2308 numbers its sockets 0–7: inputs on 0–3 and outputs on 4–7. An EP2339 or EP2349 counts from 0, and the input and the output of a socket share that number.
 
-The Map tab draws the daisy chain across the width of the window and wraps onto the next row when the window is narrower. The Modules tab lists Beckhoff terminals and boxes, with search by type, housing, and function.
+The Map tab draws the daisy chain across the width of the window and wraps onto the next row when the window is narrower. The Modules tab lists Beckhoff terminals and boxes, with search by type, housing, and function. Selecting a module shows its Beckhoff photo, the electrical schematic Beckhoff publishes, and the connection list when one exists. Those pictures are loaded from Beckhoff and are not stored in the program.
 
 A fully checked module turns green. TwinSAFE cards are yellow. A real fault stays red. Print checklist opens that list in its own window.
 

@@ -253,11 +253,30 @@ button.armed {
 .module-detail {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
-  gap: 16px;
+  gap: 8px 16px;
   margin: 0 0 12px;
   padding: 12px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background: white;
   border: 1px solid var(--line);
+}
+
+.module-detail figure { grid-column: 1; grid-row: 1; }
+
+.module-detail .module-copy { grid-column: 2; grid-row: 1; }
+
+.module-detail h3,
+.module-figures,
+#module-points,
+#module-source {
+  grid-column: 1 / -1;
+}
+
+.module-detail h3 {
+  margin: 8px 0 0;
+  font-size: 1rem;
 }
 
 .module-detail[hidden] { display: none; }
@@ -278,13 +297,67 @@ button.armed {
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .module-figures img {
-  max-width: min(520px, 100%);
+  display: block;
+  width: auto;
   height: auto;
+  max-width: 100%;
+  max-height: 52vh;
+  object-fit: contain;
+  object-position: left center;
   background: white;
   border: 1px solid var(--line);
+}
+
+.schematic {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+}
+
+.schematic > img {
+  border: 0;
+}
+
+.schematic-marks {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.schematic-marks .picture-legend-text,
+.schematic-marks .picture-legend-arrow {
+  position: absolute;
+  color: #111;
+  font: 700 14px/1 Arial, Helvetica, sans-serif;
+}
+
+.schematic-marks .picture-legend-text {
+  background: #fff;
+  white-space: nowrap;
+}
+
+.schematic-marks .picture-legend-text-small {
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.schematic-marks .picture-legend-text-indent {
+  padding-left: 140px;
+}
+
+.schematic-marks img {
+  max-width: none;
+  max-height: none;
+  border: 0;
+  background: transparent;
 }
 
 #module-points { margin-top: 10px; width: auto; }

@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import unittest
 
-from ethercat_check.module_media import accept_sheet, connection_score, parse_connection_page, photo_urls
+import json
+
+from ethercat_check.module_media import (
+    _parse_sitemap,
+    accept_sheet,
+    connection_score,
+    parse_connection_page,
+    photo_urls,
+    product_picture,
+)
 
 _EL1008 = """
 <title>EL1008 - LEDs and connection</title>
@@ -64,6 +73,48 @@ class ConnectionPageTests(unittest.TestCase):
             accept_sheet("EL6224", "EL6224, EL6224-0090 - LEDs and connection", figures)
         )
         self.assertFalse(accept_sheet("EL1008", "EL1008 - Introduction", figures))
+        self.assertFalse(
+            accept_sheet("BK1120", "BK1120, BK1150 - configuration overview", figures)
+        )
+        self.assertFalse(accept_sheet("ED1829", "ED1829", figures))
+        self.assertTrue(
+            accept_sheet(
+                "ED1829",
+                "Connection and LEDs",
+                {"figures": ["https://infosys.beckhoff.com/a.svg"], "points": [{"name": "Ch 1", "number": "1", "description": "input 1"}]},
+            )
+        )
+        self.assertGreater(
+            connection_score(
+                "ED1829",
+                "Connection and LEDs",
+                "https://infosys.beckhoff.com/content/1033/ed1829/21534148875.html",
+            ),
+            connection_score("ED1829", "ED1829"),
+        )
+        self.assertGreater(
+            connection_score(
+                "ED1839",
+                "Connection and LEDs",
+                "https://infosys.beckhoff.com/content/1033/ed183x/21512344331.html",
+            ),
+            connection_score("ED1839", "ED1839"),
+        )
+        self.assertEqual(
+            connection_score(
+                "EL1008",
+                "Connection and LEDs",
+                "https://infosys.beckhoff.com/content/1033/el10xx_el11xx/1.html",
+            ),
+            0,
+        )
+        self.assertTrue(
+            accept_sheet(
+                "BK1120",
+                "BK1120 and BK1150 - Contact assignment",
+                {"figures": ["https://infosys.beckhoff.com/a.png"], "points": [{"name": "X1", "number": "1", "description": ""}]},
+            )
+        )
 
     def test_connection_table_and_figure(self) -> None:
         page = "https://infosys.beckhoff.com/content/1033/el10xx_el11xx/1629658507.html"
@@ -76,3 +127,66 @@ class ConnectionPageTests(unittest.TestCase):
         self.assertEqual(points[0], {"name": "Input 1", "number": "1", "description": "Input 1"})
         self.assertEqual(points[1]["name"], "Input 3")
         self.assertEqual(len(points), 2)
+
+
+class ProductPictureTests(unittest.TestCase):
+    def test_labeled_functional_view_is_kept(self) -> None:
+        gallery = [
+            {
+                "alt": "ED1808",
+                "desktop": {
+                    "height": 810,
+                    "url": "https://multimedia.beckhoff.com/media/ed1808_pv__web.jpg.webp",
+                    "width": 1440,
+                },
+                "labels": "",
+            },
+            {
+                "alt": "ED1808",
+                "desktop": {
+                    "height": 641,
+                    "url": "https://multimedia.beckhoff.com/media/ed1808_fv__web.jpg.webp",
+                    "width": 1140,
+                },
+                "labels": (
+                    '<div class="picture-legend-text" style="left:1px; top:197px; background:url(x)">'
+                    "Ch. 1 digital input</div>"
+                    '<img src="https://multimedia.beckhoff.com/media/arrows/black2.gif" width="247" height="5">'
+                    '<img src="https://evil.example/x.gif">'
+                    "<script>alert(1)</script>"
+                ),
+            },
+        ]
+        picture = product_picture(json.dumps(gallery), "ED1808")
+        self.assertIsNotNone(picture)
+        assert picture is not None
+        self.assertEqual(picture["url"], "https://multimedia.beckhoff.com/media/ed1808_fv__web.jpg")
+        self.assertEqual(picture["width"], 1140)
+        self.assertIn("Ch. 1 digital input", str(picture["html"]))
+        self.assertIn("arrows/black2.gif", str(picture["html"]))
+        self.assertNotIn("evil", str(picture["html"]))
+        self.assertNotIn("script", str(picture["html"]))
+        self.assertNotIn("background", str(picture["html"]))
+
+    def test_plain_product_photo_is_not_a_schematic(self) -> None:
+        gallery = [
+            {
+                "alt": "EK1100",
+                "desktop": {
+                    "height": 810,
+                    "url": "https://multimedia.beckhoff.com/media/ek1100__web.jpg.webp",
+                    "width": 1440,
+                },
+                "labels": "",
+            }
+        ]
+        self.assertIsNone(product_picture(json.dumps(gallery), "EK1100"))
+
+    def test_sitemap_keeps_product_pages(self) -> None:
+        xml = """
+        <url><loc>https://www.beckhoff.com/en-us/products/i-o/ed1808.html</loc></url>
+        <url><loc>https://www.beckhoff.com/en-us/news/ed1808.html</loc></url>
+        <url><loc>https://example.com/products/ed1808.html</loc></url>
+        """
+        pages = _parse_sitemap(xml)
+        self.assertEqual(pages, {"ed1808": "https://www.beckhoff.com/en-us/products/i-o/ed1808.html"})
