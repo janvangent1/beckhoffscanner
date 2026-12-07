@@ -6,7 +6,7 @@
   <title>EtherCAT check</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="/static/favicon.png">
-  <link rel="stylesheet" href="/static/style.css?v=20">
+  <link rel="stylesheet" href="/static/style.css?v=23">
 </head>
 <body>
   <header>
@@ -81,7 +81,7 @@
   </section>
 
   <section id="panel-modules" class="panel catalog" hidden>
-    <p class="help">Beckhoff EtherCAT terminals and boxes from the tabular product overview. Function is how this page treats the module when it appears on a bus.</p>
+    <p class="help">Beckhoff EtherCAT terminals and boxes. Select a module for its photo and the connection diagram Beckhoff publishes. Function is how this page treats the module when it appears on a bus.</p>
     <div class="fields">
       <label class="grow">Search <input id="module-search" autocomplete="off" spellcheck="false" placeholder="EL1008, EP2308, coupler…"></label>
       <label>Housing
@@ -98,10 +98,25 @@
       </label>
     </div>
     <p id="module-count" class="status"></p>
+    <div id="module-detail" class="module-detail" hidden>
+      <figure>
+        <img id="module-photo" alt="">
+        <figcaption id="module-photo-missing" class="muted" hidden>No Beckhoff photo for this order.</figcaption>
+      </figure>
+      <div>
+        <h2 id="module-detail-title"></h2>
+        <p id="module-detail-text" class="muted"></p>
+        <p id="module-detail-note" class="status"></p>
+        <div id="module-figures" class="module-figures"></div>
+        <table id="module-points"></table>
+        <p id="module-source" class="muted"></p>
+      </div>
+    </div>
     <div class="catalog-scroll">
       <table>
         <thead>
           <tr>
+            <th>Photo</th>
             <th>Type</th>
             <th>Function</th>
             <th>Signal</th>
@@ -154,6 +169,6 @@
 
   <section id="report" class="report"></section>
 
-  <script src="/static/app.js?v=26"></script>
+  <script src="/static/app.js?v=30"></script>
 </body>
 </html>

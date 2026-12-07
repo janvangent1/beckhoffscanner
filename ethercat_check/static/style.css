@@ -227,6 +227,72 @@ button.armed {
   min-width: 16rem;
 }
 
+.catalog tbody tr { cursor: pointer; }
+
+.catalog tr.selected td { background: #e7f0fa; }
+
+.catalog td.photo { width: 52px; padding: 4px; }
+
+.catalog-photo {
+  width: 44px;
+  height: 58px;
+  object-fit: contain;
+  display: block;
+}
+
+.catalog-photo.pending,
+#module-photo.pending {
+  opacity: 0;
+}
+
+.catalog-photo.missing,
+#module-photo.missing {
+  display: none;
+}
+
+.module-detail {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 16px;
+  margin: 0 0 12px;
+  padding: 12px;
+  background: white;
+  border: 1px solid var(--line);
+}
+
+.module-detail[hidden] { display: none; }
+
+.module-detail figure { margin: 0; }
+
+.module-detail h2 { margin: 0 0 4px; font-size: 1.15rem; }
+
+#module-photo {
+  width: 160px;
+  height: 200px;
+  object-fit: contain;
+  background: #f4f7fa;
+}
+
+.module-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.module-figures img {
+  max-width: min(520px, 100%);
+  height: auto;
+  background: white;
+  border: 1px solid var(--line);
+}
+
+#module-points { margin-top: 10px; width: auto; }
+
+@media (max-width: 720px) {
+  .module-detail { grid-template-columns: 1fr; }
+}
+
 .workspace {
   display: grid;
   grid-template-columns: max-content minmax(320px, 1fr);

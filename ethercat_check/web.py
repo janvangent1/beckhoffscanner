@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ethercat_check.ads_bus import AdsBus, AdsError
 from ethercat_check.direct_bus import DirectBus, DirectError
+from ethercat_check.module_media import module_sheet
 from ethercat_check.nic_address import NicAddressError
 from ethercat_check.nic_apply import apply_address, install_packet_driver
 from ethercat_check.nics import list_nics
@@ -101,6 +102,11 @@ def index() -> FileResponse:
 @app.get("/favicon.ico")
 def favicon() -> FileResponse:
     return FileResponse(_STATIC / "favicon.ico", media_type="image/x-icon")
+
+
+@app.get("/api/modules/{order}/pinout")
+async def module_pinout(order: str) -> dict[str, object]:
+    return await asyncio.to_thread(module_sheet, order)
 
 
 @app.get("/api/settings")

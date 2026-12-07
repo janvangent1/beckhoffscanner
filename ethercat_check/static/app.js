@@ -17,6 +17,8 @@ const state = {
   log: [],
   checks: loadChecks(),
   modules: null,
+  moduleOrder: "",
+  moduleToken: 0,
   channelKeys: {},
   keySignature: "",
   watched: null,
@@ -149,6 +151,14 @@ function renderCatalog() {
   body.replaceChildren();
   for (const item of shown) {
     const row = document.createElement("tr");
+    row.dataset.order = item.order;
+    if (item.order === state.moduleOrder) {
+      row.classList.add("selected");
+    }
+    const photo = document.createElement("td");
+    photo.className = "photo";
+    photo.appendChild(modulePhoto(item.order, "catalog-photo"));
+    row.appendChild(photo);
     appendCell(row, item.order);
     appendCell(row, item.group || item.section || "");
     const signal = document.createElement("td");
@@ -159,9 +169,177 @@ function renderCatalog() {
     detail.className = "detail";
     detail.textContent = item.detail || item.note || "";
     row.appendChild(detail);
+    row.addEventListener("click", () => {
+      showModule(item).catch(showError);
+    });
     body.appendChild(row);
   }
   count.textContent = `${shown.length} of ${state.modules.length} modules`;
+}
+
+function modulePhotoUrls(order) {
+  // Same sequence as photo_urls() in module_media.py.
+  const match = /^([A-Za-z]{1,4})(\d{4})(?:-([0-9A-Za-z]+))?$/.exec(order);
+  const names = [];
+  const add = (name) => {
+    if (name && !names.includes(name)) {
+      names.push(name);
+    }
+  };
+  if (match) {
+    const family = match[1].toUpperCase();
+    const number = match[2];
+    const suffix = match[3];
+    const base = `${family.toLowerCase()}${number}`;
+    const exact = suffix ? `${base}-${suffix.toLowerCase()}` : base;
+    if (family === "EL" || family === "ES") {
+      add(`el${number}_es${number}`);
+    }
+    add(exact);
+    add(`${exact}_pv`);
+    if (suffix) {
+      add(base);
+      add(`${base}_pv`);
+    } else {
+      add(`${base}-0000`);
+    }
+    if ((family === "EP" || family === "EPP") && suffix) {
+      add(`ep${number}-${suffix.toLowerCase()}`);
+      add(`epp${number}-${suffix.toLowerCase()}`);
+      add(`ep${number}-${suffix.toLowerCase()}_pv`);
+      add(`epp${number}-${suffix.toLowerCase()}_pv`);
+    }
+    if (family === "EL" || family === "ES") {
+      const other = Number(number) + 100;
+      if (other <= 9999) {
+        const low = Math.min(Number(number), other);
+        const high = Math.max(Number(number), other);
+        add(`el${low}_el${high}`);
+      }
+    }
+    if (String(order).toUpperCase() === "EL9012") {
+      add("el9011");
+    }
+  } else if (order) {
+    add(String(order).toLowerCase());
+  }
+  return names.map((name) => `https://multimedia.beckhoff.com/media/${name}__web_preview.png`);
+}
+
+function modulePhoto(order, className, onMiss) {
+  const img = document.createElement("img");
+  img.className = className ? `${className} pending` : "pending";
+  img.alt = "";
+  img.referrerPolicy = "no-referrer";
+  img.loading = "lazy";
+  const urls = modulePhotoUrls(order);
+  let index = 0;
+  let finished = false;
+  img.addEventListener("load", () => {
+    if (finished) {
+      return;
+    }
+    img.alt = `${order} photo`;
+    img.classList.remove("pending");
+  });
+  img.addEventListener("error", () => {
+    if (finished) {
+      return;
+    }
+    index += 1;
+    if (index < urls.length) {
+      img.src = urls[index];
+      return;
+    }
+    finished = true;
+    img.classList.remove("pending");
+    img.classList.add("missing");
+    if (onMiss) {
+      onMiss();
+    }
+  });
+  if (urls.length) {
+    img.src = urls[0];
+  }
+  return img;
+}
+
+async function showModule(item) {
+  state.moduleOrder = item.order;
+  for (const row of document.querySelectorAll("#module-rows tr")) {
+    row.classList.toggle("selected", row.dataset.order === item.order);
+  }
+  const panel = document.getElementById("module-detail");
+  const photo = document.getElementById("module-photo");
+  const missing = document.getElementById("module-photo-missing");
+  const figures = document.getElementById("module-figures");
+  const points = document.getElementById("module-points");
+  const source = document.getElementById("module-source");
+  panel.hidden = false;
+  document.getElementById("module-detail-title").textContent = item.order;
+  document.getElementById("module-detail-text").textContent = [item.group || item.section, item.signal, item.detail]
+    .filter(Boolean)
+    .join(" · ");
+  missing.hidden = true;
+  const nextPhoto = modulePhoto(item.order, "", () => {
+    missing.hidden = false;
+  });
+  nextPhoto.id = "module-photo";
+  photo.replaceWith(nextPhoto);
+  figures.replaceChildren();
+  points.replaceChildren();
+  source.replaceChildren();
+  const note = document.getElementById("module-detail-note");
+  note.textContent = "Loading the connection diagram from Beckhoff…";
+  const token = ++state.moduleToken;
+  let sheet;
+  try {
+    sheet = await api(`/api/modules/${encodeURIComponent(item.order)}/pinout`);
+  } catch (error) {
+    if (token !== state.moduleToken) {
+      return;
+    }
+    note.textContent = "The connection diagram could not be loaded.";
+    return;
+  }
+  if (token !== state.moduleToken) {
+    return;
+  }
+  note.textContent = sheet.note || "";
+  for (const url of sheet.figures || []) {
+    const diagram = document.createElement("img");
+    diagram.src = url;
+    diagram.alt = `${item.order} connection diagram`;
+    diagram.referrerPolicy = "no-referrer";
+    figures.appendChild(diagram);
+  }
+  if (sheet.points && sheet.points.length) {
+    const head = document.createElement("tr");
+    for (const label of ["Name", "No.", "Description"]) {
+      const cell = document.createElement("th");
+      cell.textContent = label;
+      head.appendChild(cell);
+    }
+    const thead = document.createElement("thead");
+    thead.appendChild(head);
+    const tbody = document.createElement("tbody");
+    for (const point of sheet.points) {
+      const row = document.createElement("tr");
+      appendCell(row, point.name || "");
+      appendCell(row, point.number || "");
+      appendCell(row, point.description || "");
+      tbody.appendChild(row);
+    }
+    points.append(thead, tbody);
+  }
+  if (sheet.source) {
+    const link = document.createElement("a");
+    link.href = sheet.source;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.textContent = sheet.title || "Beckhoff connection page";
+    source.append("Beckhoff: ", link);
+  }
 }
 
 function renderMap() {
